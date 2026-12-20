@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  /* 1. Global Surfaces & Backgrounds (75-80% visual weight) */
+  --color-canvas: #f6f8f6;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f1f4f1;
+  --color-surface-active: #ebf2ec;
+
+  --color-line: #e2e7e3;
+  --color-line-strong: #e2e7e3;
+
+  /* 3. Typography & Iconography */
+  --color-ink: #161b17;
+  --color-ink-secondary: #5e6860;
+  --color-ink-muted: #5e6860;
+
+  /* 2. Primary Brand Color — Deep Forest Green #1E4325 (10-15% visual weight) */
+  --color-accent: #1e4325;
+  --color-accent-hover: #15301a;
+  --color-accent-soft: #ebf2ec;
+  --color-accent-border: #c5d6c8;
+
+  /* 4. Supporting Tints & Semantic Status Colors (Strictly functional) */
+  /* Exact match / positive confirmation -> Forest Green on Soft Mint */
+  --color-ok: #1e4325;
+  --color-ok-soft: #ebf2ec;
+  --color-ok-border: #c5d6c8;
+
+  /* Low Stock / Caution / Case Only */
+  --color-warn: #d97706;
+  --color-warn-soft: #fef3c7;
+  --color-warn-border: #f5d380;
+
+  /* Out of Stock / Error / Destructive */
+  --color-danger: #dc2626;
+  --color-danger-soft: #fee2e2;
+  --color-danger-border: #f5b4b4;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    -webkit-tap-highlight-color: transparent;
+    color-scheme: light;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    overflow-x: hidden;
+  }
+
+  /* Remove native number input spinners for clean large mobile steppers */
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+
+  /* Smooth horizontal scroll for category chips without ugly scrollbars */
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Safe area helpers for modern smartphones */
+.pb-safe-nav {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pb-sheet-safe {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+.stockpulse-pin-icon {
+  background: transparent !important;
+  border: none !important;
+}
