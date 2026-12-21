@@ -353,7 +353,7 @@ export function CheckoutSheet({
                   Net {formatUgx(vat.netSubtotalUgx, false)} · VAT ({vat.vatRatePct}% incl.){' '}
                   {formatUgx(vat.vatAmountUgx, false)}
                 </span>
-                <span>Tier: {PRICE_TIER_LABELS[priceTier]}</span>
+                <span>Category: {PRICE_TIER_LABELS[priceTier]}</span>
               </div>
             )}
             <div className="flex items-center justify-between text-[13px]">

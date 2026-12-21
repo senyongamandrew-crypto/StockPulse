@@ -62,28 +62,26 @@ describe('Enterprise Upgrade Domain & DB v4', () => {
     await tx.done;
   });
 
-  it('derives multi-tier pricing cleanly and keeps case-only items strictly Out: 0', () => {
+  it('uses uniform single base Ces/Out pricing across all customer categories and keeps case-only items Out: 0', () => {
     const normal = { cesPrice: 12000, outPrice: 1000, unitsPerCase: 12 };
     const tiers = deriveDefaultTierPrices(normal);
     expect(tiers.wholesale).toEqual({ cesPrice: 12000, outPrice: 1000 });
-    expect(tiers.retail.cesPrice).toBeGreaterThan(tiers.wholesale.cesPrice);
-    expect(tiers.distributor.cesPrice).toBeLessThan(tiers.wholesale.cesPrice);
-    expect(tiers.key_account.cesPrice).toBeLessThanOrEqual(tiers.wholesale.cesPrice);
+    expect(tiers.retail).toEqual({ cesPrice: 12000, outPrice: 1000 });
+    expect(tiers.distributor).toEqual({ cesPrice: 12000, outPrice: 1000 });
+    expect(tiers.key_account).toEqual({ cesPrice: 12000, outPrice: 1000 });
 
     const caseOnly = { cesPrice: 48000, outPrice: 0, unitsPerCase: 1 };
     const caseOnlyTiers = deriveDefaultTierPrices(caseOnly);
-    expect(caseOnlyTiers.retail.outPrice).toBe(0);
-    expect(caseOnlyTiers.distributor.outPrice).toBe(0);
+    expect(caseOnlyTiers.retail).toEqual({ cesPrice: 48000, outPrice: 0 });
+    expect(caseOnlyTiers.distributor).toEqual({ cesPrice: 48000, outPrice: 0 });
 
-    const overridden = {
-      ...normal,
-      tierPrices: { key_account: { cesPrice: 11200, outPrice: 950 } },
-    };
-    expect(resolveTierPrice(overridden, 'key_account')).toEqual({
-      cesPrice: 11200,
-      outPrice: 950,
+    expect(resolveTierPrice(normal, 'key_account')).toEqual({
+      cesPrice: 12000,
+      outPrice: 1000,
     });
-    expect(calculateTierLineValue(13, overridden, 'key_account')).toBe(11200 + 950);
+    expect(calculateTierLineValue(13, normal, 'retail')).toBe(12000 + 1000);
+    expect(calculateTierLineValue(13, normal, 'distributor')).toBe(12000 + 1000);
+    expect(calculateTierLineValue(13, normal, 'key_account')).toBe(12000 + 1000);
   });
 
   it('computes FIFO aging debt buckets and enforces credit governance gate', () => {

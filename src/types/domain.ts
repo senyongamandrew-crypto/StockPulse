@@ -10,6 +10,7 @@ export type ProductCategory = (typeof CATEGORIES)[number];
 export type TabId = 'load-out' | 'sell' | 'route' | 'promos' | 'balance' | 'catalog';
 
 export const PRICE_TIERS = ['retail', 'wholesale', 'distributor', 'key_account'] as const;
+/** Customer category tag used for filtering, reporting, and credit rules (does not alter prices). */
 export type PriceTier = (typeof PRICE_TIERS)[number];
 
 export interface TierPrice {
@@ -24,12 +25,10 @@ export interface Product {
   code: number;
   name: string;
   category: ProductCategory;
-  /** Default wholesale/case price in UGX (whole integer) */
+  /** Uniform base case price in UGX (whole integer, applies equally to all customers) */
   cesPrice: number;
-  /** Default loose piece/bottle price in UGX (0 means Case-Only, loose sales disabled) */
+  /** Uniform base loose piece/bottle price in UGX (0 means Case-Only, loose sales disabled) */
   outPrice: number;
-  /** Optional custom overrides per customer tier (retail / wholesale / distributor / key_account) */
-  tierPrices?: Partial<Record<PriceTier, TierPrice>>;
   /** Multiplier: base loose units per full case */
   unitsPerCase: number;
   /** True when user explicitly overrides unitsPerCase instead of auto-deriving from prices */
@@ -184,7 +183,7 @@ export interface SaleRecord {
   /** Optional link to a saved Route shop customer record */
   shopId?: string;
   shopName: string;
-  /** Price tier applied to this order */
+  /** Customer category tag recorded for filtering/reporting (prices always use base Ces/Out) */
   priceTier?: PriceTier;
   isWalkIn: boolean;
   paidLines: SalePaidLine[];

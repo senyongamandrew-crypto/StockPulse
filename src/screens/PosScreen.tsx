@@ -148,7 +148,7 @@ export function PosScreen({
     [paidCart, promotions, productById]
   );
 
-  // Build canonical paid lines using active Price Tier
+  // Build canonical paid lines using uniform base catalog Ces/Out prices
   const paidLines = useMemo<SalePaidLine[]>(() => {
     const lines: SalePaidLine[] = [];
     for (const [productId, paidUnits] of paidCart.entries()) {
@@ -512,13 +512,13 @@ export function PosScreen({
               </datalist>
             )}
 
-            {/* Price Tier Auto-Apply Pill / Selector */}
+            {/* Customer Category Tag (for reporting & filtering only — does not alter base prices) */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <span className="text-[11px] font-bold text-ink-muted">
-                Price Tier:
+                Customer Category:
               </span>
               <select
-                aria-label="Customer price tier"
+                aria-label="Customer category"
                 value={activeTier}
                 onChange={(e) => setActiveTier(e.target.value as PriceTier)}
                 className="min-h-[34px] rounded-lg border border-accent-border bg-accent-soft px-2.5 text-[12px] font-bold text-accent focus:outline-none"
@@ -667,11 +667,6 @@ export function PosScreen({
                         {caseOnly
                           ? ''
                           : ` · Out ${formatUgx(tierPrice.outPrice, false)} · ${product.unitsPerCase}/ces`}
-                        {activeTier !== 'wholesale' && (
-                          <span className="ml-1 text-[10px] font-bold text-accent">
-                            ({PRICE_TIER_LABELS[activeTier]})
-                          </span>
-                        )}
                       </p>
                       {triggeredPromos.length > 0 && (
                         <div className="mt-1 flex flex-wrap gap-1">

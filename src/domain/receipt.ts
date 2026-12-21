@@ -53,7 +53,7 @@ export function buildWhatsAppSaleReceipt(params: {
   );
   lines.push(`Shop: ${sale.shopName}`);
   lines.push(`Date: ${formatDateTime(sale.createdAt)}`);
-  lines.push(`Price Tier: ${tierLabel}`);
+  lines.push(`Category: ${tierLabel}`);
   lines.push(`------------------------------`);
 
   if (sale.paidLines.length > 0) {

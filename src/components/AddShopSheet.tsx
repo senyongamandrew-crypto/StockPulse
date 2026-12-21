@@ -369,11 +369,16 @@ export function AddShopSheet({
           )}
         </div>
 
-        {/* Enterprise Tier Pricing & Credit Controls */}
+        {/* Customer Category Tag & Credit Terms */}
         <section className="space-y-2.5 rounded-xl border border-line bg-surface-subtle/60 p-3">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-accent">
-            Pricing Tier &amp; Credit Terms
-          </p>
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-accent">
+              Customer Category &amp; Credit Terms
+            </p>
+            <p className="mt-0.5 text-[10px] text-ink-muted">
+              Tag for filtering, reporting, and credit rules only. All customers use the same base Ces/Out prices.
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-1.5">
             {PRICE_TIERS.map((tier) => (
               <button

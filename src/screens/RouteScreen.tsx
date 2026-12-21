@@ -27,7 +27,7 @@ import {
   type DailyRouteProgress,
   type ShopMetrics,
 } from '../domain/route';
-import type { NoSaleReason, PaymentCollection, Shop } from '../types/domain';
+import { PRICE_TIERS, type NoSaleReason, type PaymentCollection, type Shop } from '../types/domain';
 
 interface RouteScreenProps {
   activeDayId: string;
@@ -145,6 +145,12 @@ export function RouteScreen({
       if (routeFilter === 'visited' && todayStatus === 'pending') return false;
       if (routeFilter === 'sale' && todayStatus !== 'sale') return false;
       if (routeFilter === 'no_sale' && todayStatus !== 'no_sale') return false;
+      if (
+        routeFilter.startsWith('type:') &&
+        (shop.priceTier ?? 'wholesale') !== routeFilter.slice(5)
+      ) {
+        return false;
+      }
       if (routeFilter.startsWith('zone:') && shop.zone !== routeFilter.slice(5)) return false;
 
       if (!q) return true;
@@ -205,6 +211,13 @@ export function RouteScreen({
             <option value="visited">Visited Today ({routeProgress.visitedCount})</option>
             <option value="sale">Sale Recorded ({routeProgress.saleCount})</option>
             <option value="no_sale">No Sale ({routeProgress.noSaleCount})</option>
+            <optgroup label="By Customer Category">
+              {PRICE_TIERS.map((tier) => (
+                <option key={tier} value={`type:${tier}`}>
+                  {PRICE_TIER_LABELS[tier]}
+                </option>
+              ))}
+            </optgroup>
             {zones.length > 0 && (
               <optgroup label="By Route / Area Zone">
                 {zones.map((z) => (

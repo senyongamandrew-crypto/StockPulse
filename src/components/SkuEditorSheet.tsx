@@ -2,7 +2,6 @@ import { RotateCcw, Trash2, AlertTriangle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { BottomSheet } from './BottomSheet';
 import { formatSkuCode, formatUgx } from '../domain/format';
-import { deriveDefaultTierPrices, PRICE_TIER_LABELS } from '../domain/pricing';
 import {
   calculateStockValue,
   deriveUnitsPerCase,
@@ -12,12 +11,9 @@ import {
 } from '../domain/units';
 import {
   CATEGORIES,
-  PRICE_TIERS,
-  type PriceTier,
   type Product,
   type ProductCategory,
   type ReindexStrategy,
-  type TierPrice,
 } from '../types/domain';
 
 interface SkuEditorSheetProps {
@@ -55,9 +51,6 @@ export function SkuEditorSheet({
   const [caseOnly, setCaseOnly] = useState(false);
   const [isCustomPack, setIsCustomPack] = useState(false);
   const [packInput, setPackInput] = useState('12');
-  const [tierOverrides, setTierOverrides] = useState<
-    Partial<Record<PriceTier, { ces: string; out: string }>>
-  >({});
   const [reindexStrategy, setReindexStrategy] = useState<ReindexStrategy>('preserve_cases_out');
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -76,16 +69,6 @@ export function SkuEditorSheet({
       setOutPriceInput(product.outPrice > 0 ? String(product.outPrice) : '');
       setIsCustomPack(product.isUnitsPerCaseCustom);
       setPackInput(String(product.unitsPerCase));
-      const initialOverrides: Partial<Record<PriceTier, { ces: string; out: string }>> = {};
-      if (product.tierPrices) {
-        for (const t of PRICE_TIERS) {
-          const tp = product.tierPrices[t];
-          if (tp && t !== 'wholesale') {
-            initialOverrides[t] = { ces: String(tp.cesPrice), out: tp.outPrice > 0 ? String(tp.outPrice) : '' };
-          }
-        }
-      }
-      setTierOverrides(initialOverrides);
     } else {
       setName('');
       setCategory('Sodas & Sparkling');
@@ -94,7 +77,6 @@ export function SkuEditorSheet({
       setCaseOnly(false);
       setIsCustomPack(false);
       setPackInput('12');
-      setTierOverrides({});
     }
   }, [open, mode, product]);
 
@@ -146,21 +128,6 @@ export function SkuEditorSheet({
     try {
       const nowIso = new Date().toISOString();
       const nextCaseOnly = caseOnly || rawOutPrice <= 0;
-      const customTiers: Partial<Record<PriceTier, TierPrice>> = {};
-      for (const t of PRICE_TIERS) {
-        if (t === 'wholesale') continue;
-        const entry = tierOverrides[t];
-        if (entry && entry.ces.trim() !== '') {
-          const parsedCes = Math.max(0, Math.round(Number(entry.ces) || 0));
-          const parsedOut = nextCaseOnly
-            ? 0
-            : Math.max(0, Math.round(Number(entry.out) || 0));
-          if (parsedCes > 0) {
-            customTiers[t] = { cesPrice: parsedCes, outPrice: parsedOut };
-          }
-        }
-      }
-      const hasCustomTiers = Object.keys(customTiers).length > 0;
       const saved: Product =
         mode === 'edit' && product
           ? {
@@ -171,7 +138,6 @@ export function SkuEditorSheet({
               outPrice: nextCaseOnly ? 0 : rawOutPrice,
               unitsPerCase: effectivePack,
               isUnitsPerCaseCustom: isCustomPack,
-              tierPrices: hasCustomTiers ? customTiers : undefined,
               updatedAt: nowIso,
             }
           : {
@@ -183,7 +149,6 @@ export function SkuEditorSheet({
               outPrice: nextCaseOnly ? 0 : rawOutPrice,
               unitsPerCase: effectivePack,
               isUnitsPerCaseCustom: isCustomPack,
-              tierPrices: hasCustomTiers ? customTiers : undefined,
               isBuiltIn: false,
               createdAt: nowIso,
               updatedAt: nowIso,
@@ -486,63 +451,6 @@ export function SkuEditorSheet({
               );
             })}
           </div>
-        )}
-
-        {/* Multi-Tier Pricing Overrides */}
-        {cesPrice > 0 && (
-          <details className="rounded-xl border border-line bg-surface-subtle/60 p-3">
-            <summary className="cursor-pointer text-[12px] font-bold text-accent">
-              Customer Price Tiers (Retail / Distributor / Key Account)
-            </summary>
-            <div className="mt-2.5 space-y-2">
-              <p className="text-[10px] text-ink-muted">
-                Wholesale uses the base Ces/Out prices above. Leave overrides blank to use default
-                tier formulas (Retail +10%, Key Account -3%, Distributor -5%).
-              </p>
-              {(() => {
-                const derived = deriveDefaultTierPrices({
-                  cesPrice,
-                  outPrice: caseOnly ? 0 : rawOutPrice,
-                });
-                return (['retail', 'key_account', 'distributor'] as const).map((tier) => (
-                  <div key={tier} className="grid grid-cols-[1.1fr_1fr_1fr] items-center gap-1.5">
-                    <span className="text-[11px] font-bold text-ink">
-                      {PRICE_TIER_LABELS[tier]}
-                    </span>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min={0}
-                      placeholder={`Ces ${derived[tier].cesPrice}`}
-                      value={tierOverrides[tier]?.ces ?? ''}
-                      onChange={(e) =>
-                        setTierOverrides((prev) => ({
-                          ...prev,
-                          [tier]: { ces: e.target.value, out: prev[tier]?.out ?? '' },
-                        }))
-                      }
-                      className="min-h-[36px] rounded-lg border border-line bg-surface px-2 text-[11px] font-semibold text-ink tabular-nums"
-                    />
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min={0}
-                      disabled={caseOnly}
-                      placeholder={caseOnly ? 'Case only' : `Out ${derived[tier].outPrice}`}
-                      value={caseOnly ? '' : tierOverrides[tier]?.out ?? ''}
-                      onChange={(e) =>
-                        setTierOverrides((prev) => ({
-                          ...prev,
-                          [tier]: { ces: prev[tier]?.ces ?? '', out: e.target.value },
-                        }))
-                      }
-                      className="min-h-[36px] rounded-lg border border-line bg-surface px-2 text-[11px] font-semibold text-ink tabular-nums disabled:opacity-50"
-                    />
-                  </div>
-                ));
-              })()}
-            </div>
-          </details>
         )}
 
         {mode === 'edit' && product && !product.isBuiltIn && onDeleteCustom && (

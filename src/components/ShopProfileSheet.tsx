@@ -163,7 +163,7 @@ export function ShopProfileSheet({
       }
     >
       <div className="space-y-3.5">
-        {/* Status + Price Tier Badge */}
+        {/* Status + Customer Category Badge */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
