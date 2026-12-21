@@ -25,8 +25,10 @@ import { CashDepositSheet } from '../components/CashDepositSheet';
 import { DenominationCounterSheet } from '../components/DenominationCounterSheet';
 import { QuantityStepper } from '../components/QuantityStepper';
 import { RouteProgressCard } from '../components/RouteProgressCard';
+import { SectionOffloadPanel } from '../components/SectionOffloadPanel';
 import { SupervisorPinSheet } from '../components/SupervisorPinSheet';
 import { EXPENSE_CATEGORY_LABELS } from '../domain/expenses';
+import type { FinalizeSectionOffloadInput } from '../db/stockPulseDb';
 import {
   formatDateTime,
   formatRouteDate,
@@ -54,6 +56,7 @@ import type {
   AppSettings,
   BackupPayload,
   CashDeposit,
+  DamagedStockEntry,
   DayAuditRecord,
   FieldExpense,
   PaymentCollection,
@@ -61,6 +64,7 @@ import type {
   Promotion,
   RouteDay,
   SaleRecord,
+  SectionOffloadRecord,
   Shop,
   ShopVisit,
   StockMovement,
@@ -80,8 +84,11 @@ interface BalanceScreenProps {
   payments: PaymentCollection[];
   expenses: FieldExpense[];
   deposits: CashDeposit[];
+  offloads: SectionOffloadRecord[];
+  damagedStockLog: DamagedStockEntry[];
   activeDayExpenses: FieldExpense[];
   activeDayDeposits: CashDeposit[];
+  activeDayOffload: SectionOffloadRecord | null;
   syncQueue: SyncQueueItem[];
   allMovements: StockMovement[];
   activeDayMovements: StockMovement[];
@@ -117,6 +124,16 @@ interface BalanceScreenProps {
     pin: string
   ) => Promise<{ ok: boolean; error?: string }>;
   onVoidDeposit: (depositId: string) => Promise<void>;
+  onRecordCustomerReturn: (params: {
+    product: Product;
+    totalUnits: number;
+    note?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onFinalizeOffload: (
+    input: Omit<FinalizeSectionOffloadInput, 'dayId'>
+  ) => Promise<
+    { ok: true; offload: SectionOffloadRecord } | { ok: false; error: string }
+  >;
   onSaveSettings: (patch: Partial<Omit<AppSettings, 'id'>>) => Promise<void>;
   onSelectRouteDay: (dayId: string) => Promise<void>;
   onResetActiveDay: () => Promise<void>;
@@ -126,7 +143,7 @@ interface BalanceScreenProps {
   onShowToast: (msg: string, tone?: 'default' | 'ok' | 'warn') => void;
 }
 
-type BalanceView = 'audit' | 'ledger' | 'data';
+type BalanceView = 'audit' | 'offload' | 'ledger' | 'data';
 
 export function BalanceScreen({
   activeDay,
@@ -140,8 +157,11 @@ export function BalanceScreen({
   payments,
   expenses,
   deposits,
+  offloads,
+  damagedStockLog,
   activeDayExpenses,
   activeDayDeposits,
+  activeDayOffload,
   syncQueue,
   allMovements,
   activeDayMovements,
@@ -161,6 +181,8 @@ export function BalanceScreen({
   onAddDeposit,
   onToggleDepositVerification,
   onVoidDeposit,
+  onRecordCustomerReturn,
+  onFinalizeOffload,
   onSaveSettings,
   onSelectRouteDay,
   onResetActiveDay,
@@ -203,6 +225,9 @@ export function BalanceScreen({
   const [maxDiscountDraft, setMaxDiscountDraft] = useState(
     String(settings.maxDiscountPct ?? 5)
   );
+  const [storekeeperPinDraft, setStorekeeperPinDraft] = useState(
+    settings.storekeeperApprovalPin ?? '2026'
+  );
   const [printerWidthDraft, setPrinterWidthDraft] = useState<'58mm' | '80mm'>(
     settings.printerPaperWidth ?? '58mm'
   );
@@ -224,6 +249,7 @@ export function BalanceScreen({
     setOverrideCodeDraft(settings.supervisorOverrideCode ?? '2026');
     setExpenseThresholdDraft(String(settings.expenseApprovalThresholdUgx ?? 50000));
     setMaxDiscountDraft(String(settings.maxDiscountPct ?? 5));
+    setStorekeeperPinDraft(settings.storekeeperApprovalPin ?? '2026');
     setPrinterWidthDraft(settings.printerPaperWidth ?? '58mm');
     setSyncUrlDraft(settings.syncEndpointUrl ?? '');
     setGmapsKeyDraft(settings.googleMapsApiKey ?? '');
@@ -236,6 +262,7 @@ export function BalanceScreen({
     settings.supervisorOverrideCode,
     settings.expenseApprovalThresholdUgx,
     settings.maxDiscountPct,
+    settings.storekeeperApprovalPin,
     settings.printerPaperWidth,
     settings.syncEndpointUrl,
     settings.googleMapsApiKey,
@@ -295,6 +322,8 @@ export function BalanceScreen({
       payments,
       expenses,
       deposits,
+      offloads,
+      damagedStockLog,
       syncQueue,
     });
     triggerFileDownload(
@@ -302,7 +331,7 @@ export function BalanceScreen({
       JSON.stringify(payload, null, 2),
       'application/json'
     );
-    onShowToast('Full JSON v5 backup downloaded.', 'ok');
+    onShowToast('Full JSON v6 backup downloaded.', 'ok');
   };
 
   const handleFileChange = async (file: File | null) => {
@@ -326,12 +355,13 @@ export function BalanceScreen({
   return (
     <div className="space-y-3 px-4 pb-8 pt-3">
       {/* Sub-Navigation */}
-      <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-line bg-surface-subtle p-1">
+      <div className="grid grid-cols-4 gap-1 rounded-xl border border-line bg-surface-subtle p-1">
         {(
           [
-            { id: 'audit', label: 'Balance Audit' },
-            { id: 'ledger', label: `Ledger (${activeDayMovements.length})` },
-            { id: 'data', label: 'Data & Day' },
+            { id: 'audit', label: 'Balance' },
+            { id: 'offload', label: activeDay.status === 'closed' ? 'Offload ✓' : 'Offload' },
+            { id: 'ledger', label: `Ledger` },
+            { id: 'data', label: 'Data' },
           ] as const
         ).map((tab) => {
           const active = view === tab.id;
@@ -340,7 +370,7 @@ export function BalanceScreen({
               key={tab.id}
               type="button"
               onClick={() => setView(tab.id)}
-              className={`min-h-[40px] rounded-lg px-2 text-[12px] font-bold transition-colors ${
+              className={`min-h-[40px] rounded-lg px-1.5 text-[12px] font-bold transition-colors ${
                 active
                   ? 'border border-line-strong bg-surface text-ink'
                   : 'text-ink-muted hover:text-ink'
@@ -589,26 +619,38 @@ export function BalanceScreen({
               </div>
 
               {cash.cashVarianceUgx !== null && (
-                <div
-                  className={`flex items-center justify-between rounded-lg border px-3 py-2 text-[12px] font-bold tabular-nums ${
-                    cash.cashVarianceUgx === 0
-                      ? 'border-ok-border bg-ok-soft text-ok'
-                      : cash.cashVarianceUgx < 0
-                        ? 'border-danger-border bg-danger-soft text-danger'
-                        : 'border-warn-border bg-warn-soft text-warn'
-                  }`}
-                >
-                  <span>
-                    {cash.cashVarianceUgx === 0
-                      ? 'Final Variance: Balanced'
-                      : cash.cashVarianceUgx < 0
-                        ? 'Final Variance: Shortage'
-                        : 'Final Variance: Overage'}
-                  </span>
-                  <span>
-                    {cash.cashVarianceUgx > 0 ? '+' : ''}
-                    {formatUgx(cash.cashVarianceUgx)}
-                  </span>
+                <div className="space-y-2">
+                  <div
+                    className={`flex items-center justify-between rounded-lg border px-3 py-2 text-[12px] font-bold tabular-nums ${
+                      cash.cashVarianceUgx === 0
+                        ? 'border-ok-border bg-ok-soft text-ok'
+                        : cash.cashVarianceUgx < 0
+                          ? 'border-danger-border bg-danger-soft text-danger'
+                          : 'border-warn-border bg-warn-soft text-warn'
+                    }`}
+                  >
+                    <span>
+                      {cash.cashVarianceUgx === 0
+                        ? 'Final Variance: Balanced'
+                        : cash.cashVarianceUgx < 0
+                          ? 'Final Variance: Shortage'
+                          : 'Final Variance: Overage'}
+                    </span>
+                    <span>
+                      {cash.cashVarianceUgx > 0 ? '+' : ''}
+                      {formatUgx(cash.cashVarianceUgx)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setView('offload')}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-bold text-surface active:bg-accent-hover"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {activeDay.status === 'closed'
+                      ? 'View Closed Section Offload Slip →'
+                      : 'Cash Counted — Proceed to Stock Offload & Returns →'}
+                  </button>
                 </div>
               )}
             </div>
@@ -1082,6 +1124,23 @@ export function BalanceScreen({
         </div>
       )}
 
+      {/* ---------------- View 1b: Section Stock Offload & Returns ---------------- */}
+      {view === 'offload' && (
+        <SectionOffloadPanel
+          activeDay={activeDay}
+          products={products}
+          summary={summary}
+          settings={settings}
+          cashBalanced={cash.actualCashUgx !== null}
+          activeDayOffload={activeDayOffload}
+          damagedStockLog={damagedStockLog}
+          onRecordCustomerReturn={onRecordCustomerReturn}
+          onFinalizeOffload={onFinalizeOffload}
+          onGoToBalance={() => setView('audit')}
+          onToast={onShowToast}
+        />
+      )}
+
       {/* ---------------- View 2: Immutable Movement Ledger ---------------- */}
       {view === 'ledger' && (
         <section className="space-y-2">
@@ -1449,6 +1508,23 @@ export function BalanceScreen({
               </div>
             </div>
 
+            <div>
+              <label
+                htmlFor="ent-storekeeper-pin"
+                className="mb-1 block text-[10px] font-bold uppercase text-ink-muted"
+              >
+                Depot Storekeeper Approval PIN (Offload)
+              </label>
+              <input
+                id="ent-storekeeper-pin"
+                type="text"
+                value={storekeeperPinDraft}
+                onChange={(e) => setStorekeeperPinDraft(e.target.value)}
+                placeholder="2026"
+                className="min-h-[40px] w-full rounded-lg border border-line-strong bg-surface px-2.5 text-[12px] font-bold text-ink tabular-nums"
+              />
+            </div>
+
             <button
               type="button"
               onClick={() =>
@@ -1457,6 +1533,7 @@ export function BalanceScreen({
                   vatEnabled: vatEnabledDraft,
                   vatRatePct: 18,
                   supervisorOverrideCode: overrideCodeDraft.trim() || '2026',
+                  storekeeperApprovalPin: storekeeperPinDraft.trim() || '2026',
                   expenseApprovalThresholdUgx: Math.max(
                     0,
                     Math.round(Number(expenseThresholdDraft) || 0)
@@ -1719,6 +1796,7 @@ export function BalanceScreen({
               {pendingBackup.payments ? ` · ${pendingBackup.payments.length} collections` : ''}
               {pendingBackup.expenses ? ` · ${pendingBackup.expenses.length} expenses` : ''}
               {pendingBackup.deposits ? ` · ${pendingBackup.deposits.length} deposits` : ''}
+              {pendingBackup.offloads ? ` · ${pendingBackup.offloads.length} offloads` : ''}
             </p>
           </div>
         )}

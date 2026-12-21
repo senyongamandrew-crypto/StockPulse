@@ -186,16 +186,16 @@ describe('IndexedDB Field Ledger Persistence', () => {
     expect(afterAdd.products).toHaveLength(78);
 
     const settings = await updateSettingsRecord({ salesmanName: 'Andrew' });
-    const nextDay = await switchOrCreateRouteDay('2026-12-21');
+    const nextDay = await switchOrCreateRouteDay('2099-01-01');
     expect(nextDay.days).toHaveLength(2);
-    expect(nextDay.settings.activeDayId).toBe('2026-12-21');
+    expect(nextDay.settings.activeDayId).toBe('2099-01-01');
 
     // Backup round-trip
     const payload = buildBackupPayload(
       afterAdd.products,
       nextDay.days,
       afterAdd.movements,
-      { ...settings, activeDayId: '2026-12-21' }
+      { ...settings, activeDayId: '2099-01-01' }
     );
     const validated = validateBackupJson(JSON.stringify(payload));
     expect(validated.ok).toBe(true);

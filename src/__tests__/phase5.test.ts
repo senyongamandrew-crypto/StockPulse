@@ -377,7 +377,7 @@ describe('Phase 5 — Daily Balancing & Anti-Fraud Reconciliation Controls', () 
         syncQueue: hydrated.syncQueue,
       }
     );
-    expect(backup.schemaVersion).toBe(5);
+    expect(backup.schemaVersion).toBe(6);
     const validated = validateBackupJson(JSON.stringify(backup));
     expect(validated.ok).toBe(true);
     if (!validated.ok) return;

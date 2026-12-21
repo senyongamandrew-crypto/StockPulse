@@ -99,3 +99,20 @@
   background: transparent !important;
   border: none !important;
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .printable-offload-slip,
+  .printable-offload-slip * {
+    visibility: visible;
+  }
+  .printable-offload-slip {
+    position: fixed;
+    inset: 0;
+    background: #ffffff !important;
+    padding: 16px !important;
+    z-index: 9999;
+  }
+}

@@ -251,7 +251,7 @@ describe('Route Module (Field Journey Plan & Customer Tracking)', () => {
     const parsed = validateBackupJson(JSON.stringify(payload));
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.data.schemaVersion).toBe(5);
+      expect(parsed.data.schemaVersion).toBe(6);
       const restored = await importBackupPayload(parsed.data);
       expect(restored.shops).toHaveLength(3);
       expect(restored.visits).toHaveLength(2);

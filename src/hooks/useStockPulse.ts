@@ -8,10 +8,12 @@ import {
   deletePromotionRecord,
   deleteShopRecord,
   executeSyncWorker,
+  finalizeSectionOffload,
   hydrateDatabase,
   importBackupPayload,
   logShopNoSaleVisit,
   recordCashDeposit,
+  recordCustomerReturn,
   recordDepotRestocks,
   recordFieldExpense,
   recordPaymentCollection,
@@ -34,6 +36,7 @@ import {
   voidFieldExpense,
   voidMovement,
   voidSaleTransaction,
+  type FinalizeSectionOffloadInput,
   type RecordSaleInput,
   type RestockLineInput,
 } from '../db/stockPulseDb';
@@ -51,6 +54,7 @@ import type {
   AppSettings,
   BackupPayload,
   CashDeposit,
+  DamagedStockEntry,
   DayAuditRecord,
   FieldExpense,
   FieldExpenseCategory,
@@ -61,6 +65,7 @@ import type {
   ReindexStrategy,
   RouteDay,
   SaleRecord,
+  SectionOffloadRecord,
   Shop,
   ShopVisit,
   StockMovement,
@@ -81,6 +86,8 @@ export function useStockPulse() {
   const [payments, setPayments] = useState<PaymentCollection[]>([]);
   const [expenses, setExpenses] = useState<FieldExpense[]>([]);
   const [deposits, setDeposits] = useState<CashDeposit[]>([]);
+  const [offloads, setOffloads] = useState<SectionOffloadRecord[]>([]);
+  const [damagedStockLog, setDamagedStockLog] = useState<DamagedStockEntry[]>([]);
   const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
@@ -122,6 +129,8 @@ export function useStockPulse() {
       setPayments(data.payments);
       setExpenses(data.expenses);
       setDeposits(data.deposits);
+      setOffloads(data.offloads);
+      setDamagedStockLog(data.damagedStockLog);
       setSyncQueue(data.syncQueue);
       setSettings(data.settings);
       setLastSavedAt(new Date().toISOString());
@@ -233,6 +242,11 @@ export function useStockPulse() {
     if (!settings) return [];
     return deposits.filter((d) => d.dayId === settings.activeDayId);
   }, [deposits, settings]);
+
+  const activeDayOffload = useMemo(() => {
+    if (!settings) return null;
+    return offloads.find((o) => o.dayId === settings.activeDayId) ?? null;
+  }, [offloads, settings]);
 
   const summary = useMemo(
     () => computeRouteDaySummary(products, activeDayMovements),
@@ -708,6 +722,44 @@ export function useStockPulse() {
     [showToast]
   );
 
+  const addCustomerReturn = useCallback(
+    async (params: { product: Product; totalUnits: number; note?: string }) => {
+      if (!settings) return { ok: false as const, error: 'Route day not initialized.' };
+      const res = await recordCustomerReturn({
+        dayId: settings.activeDayId,
+        ...params,
+      });
+      if (!res.ok) return res;
+      setMovements(res.movements);
+      setSyncQueue(res.syncQueue);
+      setLastSavedAt(new Date().toISOString());
+      showToast(`Logged customer return for ${params.product.name}.`, 'ok');
+      return { ok: true as const };
+    },
+    [settings, showToast]
+  );
+
+  const submitSectionOffload = useCallback(
+    async (input: Omit<FinalizeSectionOffloadInput, 'dayId'>) => {
+      if (!settings) return { ok: false as const, error: 'Route day not initialized.' };
+      const res = await finalizeSectionOffload({
+        dayId: settings.activeDayId,
+        ...input,
+      });
+      if (!res.ok) return res;
+      setOffloads(res.offloads);
+      setDamagedStockLog(res.damagedStockLog);
+      setProducts(res.products);
+      setDays(res.days);
+      setMovements(res.movements);
+      setSyncQueue(res.syncQueue);
+      setLastSavedAt(new Date().toISOString());
+      showToast('Section closed & reconciled — van inventory reset to 0.', 'ok');
+      return res;
+    },
+    [settings, showToast]
+  );
+
   const resetActiveDay = useCallback(async () => {
     if (!settings) return;
     const res = await clearDayMovements(settings.activeDayId);
@@ -718,6 +770,8 @@ export function useStockPulse() {
     setVisits(res.visits);
     setExpenses(res.expenses);
     setDeposits(res.deposits);
+    setOffloads(res.offloads);
+    setDamagedStockLog(res.damagedStockLog);
     setLastSavedAt(new Date().toISOString());
     showToast('Active route day cleared to draft.', 'warn');
   }, [settings, showToast]);
@@ -743,6 +797,8 @@ export function useStockPulse() {
       setPayments(hydrated.payments);
       setExpenses(hydrated.expenses);
       setDeposits(hydrated.deposits);
+      setOffloads(hydrated.offloads);
+      setDamagedStockLog(hydrated.damagedStockLog);
       setSyncQueue(hydrated.syncQueue);
       setSettings(hydrated.settings);
       setLastSavedAt(new Date().toISOString());
@@ -765,6 +821,8 @@ export function useStockPulse() {
     payments,
     expenses,
     deposits,
+    offloads,
+    damagedStockLog,
     syncQueue,
     syncSummary,
     isSyncing,
@@ -777,6 +835,7 @@ export function useStockPulse() {
     activeDayPayments,
     activeDayExpenses,
     activeDayDeposits,
+    activeDayOffload,
     settings,
     summary,
     cashReconciliation,
@@ -809,6 +868,8 @@ export function useStockPulse() {
     addCashDeposit,
     toggleDepositVerification,
     removeCashDeposit,
+    addCustomerReturn,
+    submitSectionOffload,
     saveShop,
     removeShop,
     reorderShop,

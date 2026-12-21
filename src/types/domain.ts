@@ -36,6 +36,8 @@ export interface Product {
   isUnitsPerCaseCustom: boolean;
   /** True for the 77 built-in Harris International catalog SKUs */
   isBuiltIn: boolean;
+  /** Phase 6: Main Depot sellable inventory in base units (incremented by Good offload returns) */
+  depotSellableUnits?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -50,6 +52,8 @@ export interface RouteDay {
   updatedAt: string;
   lockedAt?: string;
   closedAt?: string;
+  /** Phase 6: Finalized Section Offload record that closed & reconciled this section */
+  offloadId?: string;
   note?: string;
 }
 
@@ -59,7 +63,9 @@ export type MovementType =
   | 'SALE_PAID'
   | 'PROMO_FREE'
   | 'CUSTOMER_BONUS'
+  | 'CUSTOMER_RETURN'
   | 'DAMAGE_RETURN'
+  | 'OFFLOAD_ZERO_OUT'
   | 'CATALOG_REINDEX'
   | 'VOID_REVERSAL';
 
@@ -257,6 +263,8 @@ export interface AppSettings {
   /** Phase 5 Daily Balancing anti-fraud thresholds */
   expenseApprovalThresholdUgx?: number;
   maxDiscountPct?: number;
+  /** Phase 6 Depot Storekeeper sign-off PIN for Section Stock Offload & Closing */
+  storekeeperApprovalPin?: string;
   updatedAt: string;
 }
 
@@ -274,7 +282,9 @@ export interface SkuDayPosition {
   soldPaidUnits: number;
   promoFreeUnits: number;
   bonusUnits: number;
+  customerReturnUnits?: number;
   damageReturnUnits: number;
+  offloadedUnits?: number;
   netUnits: number;
   openingValueUgx: number;
   restockValueUgx: number;
@@ -423,7 +433,99 @@ export type SyncEntityType =
   | 'product'
   | 'efris_fiscalize'
   | 'field_expense'
-  | 'cash_deposit';
+  | 'cash_deposit'
+  | 'customer_return'
+  | 'section_offload';
+
+/* -------------------- Phase 6: Section Stock Offload & Returns -------------------- */
+
+export const DAMAGE_REASONS = [
+  'Leaking',
+  'Crushed',
+  'Expired',
+  'Broken Seal',
+  'Spoiled',
+  'Other',
+] as const;
+
+export type DamageReason = (typeof DAMAGE_REASONS)[number];
+
+export interface SectionOffloadLine {
+  productId: string;
+  productCode: number;
+  productName: string;
+  unitsPerCaseSnapshot: number;
+  cesPriceSnapshot: number;
+  outPriceSnapshot: number;
+  openingUnits: number;
+  restockUnits: number;
+  customerReturnUnits: number;
+  soldPaidUnits: number;
+  promoBonusUnits: number;
+  /** opening + restock + customerReturn - soldPaid - promoBonus */
+  expectedOffloadUnits: number;
+  /** Physical Good / Resellable units returned to Main Depot sellable stock */
+  goodUnits: number;
+  /** Physical Damaged / Expired units routed to Quarantine log */
+  damagedUnits: number;
+  damageReason?: string;
+  /** (goodUnits + damagedUnits) - expectedOffloadUnits */
+  varianceUnits: number;
+  shortageValueUgx: number;
+  overageValueUgx: number;
+  goodValueUgx: number;
+  damagedValueUgx: number;
+}
+
+export interface EmptiesReconciliation {
+  expectedCrates: number;
+  actualCrates: number;
+  cratesVariance: number;
+  expectedBottles: number;
+  actualBottles: number;
+  bottlesVariance: number;
+}
+
+export interface DamagedStockEntry {
+  id: string;
+  dayId: string;
+  offloadId: string;
+  productId: string;
+  productCode: number;
+  productName: string;
+  unitsPerCaseSnapshot: number;
+  cesPriceSnapshot: number;
+  outPriceSnapshot: number;
+  damagedUnits: number;
+  valueUgx: number;
+  reason: string;
+  storekeeperName: string;
+  createdAt: string;
+}
+
+export interface SectionOffloadRecord {
+  id: string;
+  dayId: string;
+  slipNumber: number;
+  status: 'closed_reconciled';
+  lines: SectionOffloadLine[];
+  empties: EmptiesReconciliation;
+  totalExpectedUnits: number;
+  totalGoodUnits: number;
+  totalDamagedUnits: number;
+  totalShortageUnits: number;
+  totalOverageUnits: number;
+  totalGoodValueUgx: number;
+  totalDamagedValueUgx: number;
+  totalShortageValueUgx: number;
+  totalOverageValueUgx: number;
+  storekeeperName: string;
+  confirmationChecked: true;
+  signatureDataUrl?: string;
+  note?: string;
+  movementIds: string[];
+  createdAt: string;
+}
 
 export type SyncItemStatus = 'pending' | 'syncing' | 'synced' | 'conflict' | 'failed';
 
@@ -445,7 +547,7 @@ export interface SyncQueueItem {
 
 export interface BackupPayload {
   app: 'StockPulse';
-  schemaVersion: 1 | 2 | 3 | 4 | 5;
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6;
   exportedAt: string;
   products: Product[];
   days: RouteDay[];
@@ -458,6 +560,8 @@ export interface BackupPayload {
   payments?: PaymentCollection[];
   expenses?: FieldExpense[];
   deposits?: CashDeposit[];
+  offloads?: SectionOffloadRecord[];
+  damagedStockLog?: DamagedStockEntry[];
   syncQueue?: SyncQueueItem[];
   settings: AppSettings;
 }

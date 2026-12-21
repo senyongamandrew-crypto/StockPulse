@@ -49,7 +49,9 @@ export function computeRouteDaySummary(
       soldPaidUnits: number;
       promoFreeUnits: number;
       bonusUnits: number;
+      customerReturnUnits: number;
       damageReturnUnits: number;
+      offloadedUnits: number;
       reindexDeltaUnits: number;
       activeRestockCount: number;
     }
@@ -64,7 +66,9 @@ export function computeRouteDaySummary(
         soldPaidUnits: 0,
         promoFreeUnits: 0,
         bonusUnits: 0,
+        customerReturnUnits: 0,
         damageReturnUnits: 0,
+        offloadedUnits: 0,
         reindexDeltaUnits: 0,
         activeRestockCount: 0,
       };
@@ -101,8 +105,14 @@ export function computeRouteDaySummary(
       case 'CUSTOMER_BONUS':
         b.bonusUnits += Math.abs(m.deltaUnits);
         break;
+      case 'CUSTOMER_RETURN':
+        b.customerReturnUnits += Math.max(0, m.deltaUnits);
+        break;
       case 'DAMAGE_RETURN':
         b.damageReturnUnits += m.deltaUnits;
+        break;
+      case 'OFFLOAD_ZERO_OUT':
+        b.offloadedUnits += Math.abs(m.deltaUnits);
         break;
       case 'CATALOG_REINDEX':
         if (m.reindexTarget === 'restock') {
@@ -141,11 +151,13 @@ export function computeRouteDaySummary(
     const netUnits =
       openingUnits +
       restockUnits +
-      b.reindexDeltaUnits -
+      b.reindexDeltaUnits +
+      b.customerReturnUnits -
       b.soldPaidUnits -
       b.promoFreeUnits -
       b.bonusUnits +
-      b.damageReturnUnits;
+      b.damageReturnUnits -
+      b.offloadedUnits;
 
     const openingVal = calculateStockValue(openingUnits, product);
     const restockVal = calculateStockValue(restockUnits, product);
@@ -168,7 +180,9 @@ export function computeRouteDaySummary(
       soldPaidUnits: b.soldPaidUnits,
       promoFreeUnits: b.promoFreeUnits,
       bonusUnits: b.bonusUnits,
+      customerReturnUnits: b.customerReturnUnits,
       damageReturnUnits: b.damageReturnUnits,
+      offloadedUnits: b.offloadedUnits,
       netUnits,
       openingValueUgx: openingVal,
       restockValueUgx: restockVal,
@@ -209,8 +223,12 @@ export function movementTypeLabel(type: StockMovement['type']): string {
       return 'Depot Promo Free';
     case 'CUSTOMER_BONUS':
       return 'Customer Bonus';
+    case 'CUSTOMER_RETURN':
+      return 'Customer Return';
     case 'DAMAGE_RETURN':
       return 'Damage / Return';
+    case 'OFFLOAD_ZERO_OUT':
+      return 'Depot Offload (Zero-Out)';
     case 'CATALOG_REINDEX':
       return 'Pack Size Re-index';
     case 'VOID_REVERSAL':

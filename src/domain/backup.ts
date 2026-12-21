@@ -3,6 +3,7 @@ import type {
   AppSettings,
   BackupPayload,
   CashDeposit,
+  DamagedStockEntry,
   DayAuditRecord,
   FieldExpense,
   PaymentCollection,
@@ -11,6 +12,7 @@ import type {
   Promotion,
   RouteDay,
   SaleRecord,
+  SectionOffloadRecord,
   Shop,
   ShopVisit,
   StockMovement,
@@ -28,7 +30,9 @@ const VALID_MOVEMENT_TYPES = new Set<string>([
   'SALE_PAID',
   'PROMO_FREE',
   'CUSTOMER_BONUS',
+  'CUSTOMER_RETURN',
   'DAMAGE_RETURN',
+  'OFFLOAD_ZERO_OUT',
   'CATALOG_REINDEX',
   'VOID_REVERSAL',
 ]);
@@ -48,12 +52,14 @@ export function buildBackupPayload(
     payments?: PaymentCollection[];
     expenses?: FieldExpense[];
     deposits?: CashDeposit[];
+    offloads?: SectionOffloadRecord[];
+    damagedStockLog?: DamagedStockEntry[];
     syncQueue?: SyncQueueItem[];
   }
 ): BackupPayload {
   return {
     app: 'StockPulse',
-    schemaVersion: 5,
+    schemaVersion: 6,
     exportedAt: new Date().toISOString(),
     products,
     days,
@@ -66,6 +72,8 @@ export function buildBackupPayload(
     payments: extras?.payments ?? [],
     expenses: extras?.expenses ?? [],
     deposits: extras?.deposits ?? [],
+    offloads: extras?.offloads ?? [],
+    damagedStockLog: extras?.damagedStockLog ?? [],
     syncQueue: extras?.syncQueue ?? [],
     settings,
   };
@@ -92,9 +100,10 @@ export function validateBackupJson(
       obj.schemaVersion !== 2 &&
       obj.schemaVersion !== 3 &&
       obj.schemaVersion !== 4 &&
-      obj.schemaVersion !== 5)
+      obj.schemaVersion !== 5 &&
+      obj.schemaVersion !== 6)
   ) {
-    return { ok: false, error: 'This file is not a supported StockPulse backup (v1–v5).' };
+    return { ok: false, error: 'This file is not a supported StockPulse backup (v1–v6).' };
   }
 
   if (!Array.isArray(obj.products) || !Array.isArray(obj.days) || !Array.isArray(obj.movements)) {
@@ -195,7 +204,7 @@ export function validateBackupJson(
     return { ok: false, error: 'Backup settings are incomplete or corrupted.' };
   }
 
-  const schemaVersion = obj.schemaVersion as 1 | 2 | 3 | 4 | 5;
+  const schemaVersion = obj.schemaVersion as 1 | 2 | 3 | 4 | 5 | 6;
 
   return {
     ok: true,
@@ -217,6 +226,12 @@ export function validateBackupJson(
       payments: Array.isArray(obj.payments) ? (obj.payments as PaymentCollection[]) : undefined,
       expenses: Array.isArray(obj.expenses) ? (obj.expenses as FieldExpense[]) : undefined,
       deposits: Array.isArray(obj.deposits) ? (obj.deposits as CashDeposit[]) : undefined,
+      offloads: Array.isArray(obj.offloads)
+        ? (obj.offloads as SectionOffloadRecord[])
+        : undefined,
+      damagedStockLog: Array.isArray(obj.damagedStockLog)
+        ? (obj.damagedStockLog as DamagedStockEntry[])
+        : undefined,
       syncQueue: Array.isArray(obj.syncQueue) ? (obj.syncQueue as SyncQueueItem[]) : undefined,
       settings: {
         id: 'primary',
@@ -246,6 +261,9 @@ export function validateBackupJson(
             : 50000,
         maxDiscountPct:
           typeof settingsRaw.maxDiscountPct === 'number' ? settingsRaw.maxDiscountPct : 5,
+        storekeeperApprovalPin: settingsRaw.storekeeperApprovalPin
+          ? String(settingsRaw.storekeeperApprovalPin)
+          : '2026',
         updatedAt:
           typeof settingsRaw.updatedAt === 'string'
             ? settingsRaw.updatedAt

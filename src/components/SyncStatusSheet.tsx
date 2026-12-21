@@ -38,6 +38,8 @@ const ENTITY_LABELS: Record<SyncQueueItem['entityType'], string> = {
   product: 'Catalog SKU',
   field_expense: 'Field Expense',
   cash_deposit: 'Bank / Depot Deposit',
+  customer_return: 'Customer Return',
+  section_offload: 'Section Stock Offload',
   efris_fiscalize: 'EFRIS Tax Submit',
 };
 

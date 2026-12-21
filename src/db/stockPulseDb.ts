@@ -11,7 +11,9 @@ import type {
   AppSettings,
   BackupPayload,
   CashDeposit,
+  DamagedStockEntry,
   DayAuditRecord,
+  EmptiesReconciliation,
   FieldExpense,
   FieldExpenseCategory,
   NoSaleReason,
@@ -25,6 +27,8 @@ import type {
   SalePaidLine,
   SalePayment,
   SaleRecord,
+  SectionOffloadLine,
+  SectionOffloadRecord,
   Shop,
   ShopVisit,
   StockMovement,
@@ -97,10 +101,20 @@ interface StockPulseDB extends DBSchema {
     value: CashDeposit;
     indexes: { 'by-day': string };
   };
+  offloads: {
+    key: string;
+    value: SectionOffloadRecord;
+    indexes: { 'by-day': string };
+  };
+  damagedStockLog: {
+    key: string;
+    value: DamagedStockEntry;
+    indexes: { 'by-day': string; 'by-product': string };
+  };
 }
 
 const DB_NAME = 'stockpulse_field_ledger';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 
 let dbPromise: Promise<IDBPDatabase<StockPulseDB>> | null = null;
 
@@ -165,6 +179,16 @@ export function getDb(): Promise<IDBPDatabase<StockPulseDB>> {
           const depStore = db.createObjectStore('deposits', { keyPath: 'id' });
           depStore.createIndex('by-day', 'dayId', { unique: false });
         }
+        // Phase 6 non-destructive Section Stock Offload & Damaged/Quarantine Log stores
+        if (!db.objectStoreNames.contains('offloads')) {
+          const offStore = db.createObjectStore('offloads', { keyPath: 'id' });
+          offStore.createIndex('by-day', 'dayId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('damagedStockLog')) {
+          const dmgStore = db.createObjectStore('damagedStockLog', { keyPath: 'id' });
+          dmgStore.createIndex('by-day', 'dayId', { unique: false });
+          dmgStore.createIndex('by-product', 'productId', { unique: false });
+        }
       },
     });
   }
@@ -183,8 +207,18 @@ export interface HydratedState {
   payments: PaymentCollection[];
   expenses: FieldExpense[];
   deposits: CashDeposit[];
+  offloads: SectionOffloadRecord[];
+  damagedStockLog: DamagedStockEntry[];
   syncQueue: SyncQueueItem[];
   settings: AppSettings;
+}
+
+function sortOffloads(list: SectionOffloadRecord[]): SectionOffloadRecord[] {
+  return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function sortDamagedLog(list: DamagedStockEntry[]): DamagedStockEntry[] {
+  return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 function sortExpenses(list: FieldExpense[]): FieldExpense[] {
@@ -254,6 +288,8 @@ export async function hydrateDatabase(): Promise<HydratedState> {
     payments,
     expenses,
     deposits,
+    offloads,
+    damagedStockLog,
     syncQueue,
     settings,
   ] = await Promise.all([
@@ -267,6 +303,8 @@ export async function hydrateDatabase(): Promise<HydratedState> {
     db.getAll('paymentCollections'),
     db.getAll('expenses'),
     db.getAll('deposits'),
+    db.getAll('offloads'),
+    db.getAll('damagedStockLog'),
     db.getAll('syncQueue'),
     db.get('settings', 'primary'),
   ]);
@@ -297,6 +335,7 @@ export async function hydrateDatabase(): Promise<HydratedState> {
       printerPaperWidth: '58mm',
       expenseApprovalThresholdUgx: 50000,
       maxDiscountPct: 5,
+      storekeeperApprovalPin: '2026',
       updatedAt: nowIso,
     };
     await db.put('settings', newSettings);
@@ -307,7 +346,8 @@ export async function hydrateDatabase(): Promise<HydratedState> {
     settings.printerPaperWidth === undefined ||
     settings.googleMapsApiKey === undefined ||
     settings.expenseApprovalThresholdUgx === undefined ||
-    settings.maxDiscountPct === undefined
+    settings.maxDiscountPct === undefined ||
+    settings.storekeeperApprovalPin === undefined
   ) {
     const upgraded: AppSettings = {
       ...settings,
@@ -320,6 +360,7 @@ export async function hydrateDatabase(): Promise<HydratedState> {
       printerPaperWidth: settings.printerPaperWidth ?? '58mm',
       expenseApprovalThresholdUgx: settings.expenseApprovalThresholdUgx ?? 50000,
       maxDiscountPct: settings.maxDiscountPct ?? 5,
+      storekeeperApprovalPin: settings.storekeeperApprovalPin ?? '2026',
       updatedAt: nowIso,
     };
     await db.put('settings', upgraded);
@@ -379,6 +420,8 @@ export async function hydrateDatabase(): Promise<HydratedState> {
   sortPayments(payments);
   sortExpenses(expenses);
   sortDeposits(deposits);
+  sortOffloads(offloads);
+  sortDamagedLog(damagedStockLog);
   sortSyncQueue(syncQueue);
 
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
@@ -397,6 +440,8 @@ export async function hydrateDatabase(): Promise<HydratedState> {
     payments,
     expenses,
     deposits,
+    offloads,
+    damagedStockLog,
     syncQueue,
     settings,
   };
@@ -408,6 +453,10 @@ export async function setOpeningLoadUnits(
   totalUnits: number
 ): Promise<StockMovement[]> {
   const db = await getDb();
+  const day = await db.get('days', dayId);
+  if (day?.status === 'closed') {
+    throw new Error('This route section is Closed & Reconciled.');
+  }
   const tx = db.transaction('movements', 'readwrite');
   const idx = tx.store.index('by-day-product');
   const existingKeys = await idx.getAllKeys([dayId, product.id]);
@@ -487,6 +536,10 @@ export async function recordDepotRestocks(
   }
 
   const db = await getDb();
+  const day = await db.get('days', dayId);
+  if (day?.status === 'closed') {
+    throw new Error('This route section is Closed & Reconciled.');
+  }
   const tx = db.transaction('movements', 'readwrite');
   const nowIso = new Date().toISOString();
   const cleanNote = note?.trim() || undefined;
@@ -751,9 +804,19 @@ export async function recordSaleTransaction(
 
   const db = await getDb();
   const tx = db.transaction(
-    ['products', 'movements', 'sales', 'shops', 'visits', 'paymentCollections', 'syncQueue', 'settings'],
+    ['days', 'products', 'movements', 'sales', 'shops', 'visits', 'paymentCollections', 'syncQueue', 'settings'],
     'readwrite'
   );
+
+  const dayRecord = await tx.objectStore('days').get(input.dayId);
+  if (dayRecord?.status === 'closed') {
+    tx.done.catch(() => undefined);
+    tx.abort();
+    return {
+      ok: false,
+      error: 'This route section is Closed & Reconciled. Switch to a new route day to record sales.',
+    };
+  }
 
   const [products, dayMovements, allSales, allShops, allCollections, settings] = await Promise.all([
     tx.objectStore('products').getAll(),
@@ -1674,6 +1737,297 @@ export async function voidCashDeposit(depositId: string): Promise<CashDeposit[]>
   return sortDeposits(await db.getAll('deposits'));
 }
 
+/* -------------------- Phase 6: Customer Returns & Section Stock Offload -------------------- */
+
+export async function recordCustomerReturn(params: {
+  dayId: string;
+  product: Product;
+  totalUnits: number;
+  note?: string;
+}): Promise<
+  | { ok: true; movements: StockMovement[]; syncQueue: SyncQueueItem[] }
+  | { ok: false; error: string }
+> {
+  const units = Math.max(0, Math.round(params.totalUnits));
+  if (units <= 0) {
+    return { ok: false, error: 'Enter a return quantity greater than 0.' };
+  }
+  const db = await getDb();
+  const day = await db.get('days', params.dayId);
+  if (day?.status === 'closed') {
+    return { ok: false, error: 'Section is already Closed & Reconciled.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const movement: StockMovement = {
+    id: createId('mov'),
+    dayId: params.dayId,
+    productId: params.product.id,
+    type: 'CUSTOMER_RETURN',
+    deltaUnits: units,
+    unitsPerCaseSnapshot: params.product.unitsPerCase,
+    cesPriceSnapshot: params.product.cesPrice,
+    outPriceSnapshot: params.product.outPrice,
+    valueUgx: calculateStockValue(units, params.product),
+    note: params.note?.trim() || 'Customer return collected on route',
+    timestamp: nowIso,
+  };
+
+  const tx = db.transaction(['movements', 'syncQueue'], 'readwrite');
+  await tx.objectStore('movements').put(movement);
+  await tx
+    .objectStore('syncQueue')
+    .put(makeSyncItem('customer_return', movement.id, 'upsert', movement, nowIso));
+  await tx.done;
+
+  const [movements, syncQueue] = await Promise.all([db.getAll('movements'), db.getAll('syncQueue')]);
+  movements.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  return { ok: true, movements, syncQueue: sortSyncQueue(syncQueue) };
+}
+
+export interface FinalizeSectionOffloadInput {
+  dayId: string;
+  lines: SectionOffloadLine[];
+  empties: EmptiesReconciliation;
+  storekeeperName: string;
+  storekeeperPin: string;
+  confirmationChecked: boolean;
+  signatureDataUrl?: string;
+  note?: string;
+}
+
+export async function finalizeSectionOffload(
+  input: FinalizeSectionOffloadInput
+): Promise<
+  | {
+      ok: true;
+      offload: SectionOffloadRecord;
+      offloads: SectionOffloadRecord[];
+      damagedStockLog: DamagedStockEntry[];
+      products: Product[];
+      days: RouteDay[];
+      movements: StockMovement[];
+      syncQueue: SyncQueueItem[];
+    }
+  | { ok: false; error: string }
+> {
+  if (!input.confirmationChecked) {
+    return { ok: false, error: 'Confirm the physical offload quantities checkbox before signing off.' };
+  }
+  const storekeeperName = input.storekeeperName.trim();
+  if (!storekeeperName) {
+    return { ok: false, error: 'Enter the Depot Storekeeper name.' };
+  }
+
+  for (const line of input.lines) {
+    if (line.damagedUnits > 0 && !(line.damageReason ?? '').trim()) {
+      return {
+        ok: false,
+        error: `Damage reason note is required for ${line.productName} (${line.damagedUnits} damaged units).`,
+      };
+    }
+  }
+
+  const db = await getDb();
+  const tx = db.transaction(
+    [
+      'days',
+      'products',
+      'movements',
+      'offloads',
+      'damagedStockLog',
+      'syncQueue',
+      'settings',
+    ],
+    'readwrite'
+  );
+
+  const [dayRecord, settings, allProducts, dayMovements, existingOffloads] = await Promise.all([
+    tx.objectStore('days').get(input.dayId),
+    tx.objectStore('settings').get('primary'),
+    tx.objectStore('products').getAll(),
+    tx.objectStore('movements').index('by-day').getAll(input.dayId),
+    tx.objectStore('offloads').getAll(),
+  ]);
+
+  const abortCleanly = () => {
+    tx.done.catch(() => undefined);
+    tx.abort();
+  };
+
+  if (dayRecord?.status === 'closed') {
+    abortCleanly();
+    return { ok: false, error: 'This route section is already Closed & Reconciled.' };
+  }
+
+  const expectedPin = (
+    settings?.storekeeperApprovalPin ??
+    settings?.supervisorOverrideCode ??
+    '2026'
+  ).trim();
+  if (!expectedPin || input.storekeeperPin.trim() !== expectedPin) {
+    abortCleanly();
+    return { ok: false, error: 'Invalid Depot Storekeeper Approval PIN.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const offloadId = createId('off');
+  const slipNumber =
+    existingOffloads.filter((o) => o.dayId === input.dayId).length + 1;
+
+  const productById = new Map(allProducts.map((p) => [p.id, p]));
+  const summaryBefore = computeRouteDaySummary(allProducts, dayMovements);
+  const movementIds: string[] = [];
+
+  // 1. Add Good / Resellable Qty back to Main Depot sellable inventory
+  // 2. Route Damaged / Expired Qty to separate Damaged / Quarantine Stock Log
+  let totalExpectedUnits = 0;
+  let totalGoodUnits = 0;
+  let totalDamagedUnits = 0;
+  let totalShortageUnits = 0;
+  let totalOverageUnits = 0;
+  let totalGoodValueUgx = 0;
+  let totalDamagedValueUgx = 0;
+  let totalShortageValueUgx = 0;
+  let totalOverageValueUgx = 0;
+
+  for (const line of input.lines) {
+    totalExpectedUnits += line.expectedOffloadUnits;
+    totalGoodUnits += line.goodUnits;
+    totalDamagedUnits += line.damagedUnits;
+    totalGoodValueUgx += line.goodValueUgx;
+    totalDamagedValueUgx += line.damagedValueUgx;
+    if (line.varianceUnits < 0) {
+      totalShortageUnits += Math.abs(line.varianceUnits);
+      totalShortageValueUgx += line.shortageValueUgx;
+    } else if (line.varianceUnits > 0) {
+      totalOverageUnits += line.varianceUnits;
+      totalOverageValueUgx += line.overageValueUgx;
+    }
+
+    const product = productById.get(line.productId);
+    if (product && line.goodUnits > 0) {
+      const updatedProd: Product = {
+        ...product,
+        depotSellableUnits: (product.depotSellableUnits ?? 0) + line.goodUnits,
+        updatedAt: nowIso,
+      };
+      await tx.objectStore('products').put(updatedProd);
+      productById.set(product.id, updatedProd);
+    }
+
+    if (line.damagedUnits > 0) {
+      const dmgEntry: DamagedStockEntry = {
+        id: createId('dmg'),
+        dayId: input.dayId,
+        offloadId,
+        productId: line.productId,
+        productCode: line.productCode,
+        productName: line.productName,
+        unitsPerCaseSnapshot: line.unitsPerCaseSnapshot,
+        cesPriceSnapshot: line.cesPriceSnapshot,
+        outPriceSnapshot: line.outPriceSnapshot,
+        damagedUnits: line.damagedUnits,
+        valueUgx: line.damagedValueUgx,
+        reason: (line.damageReason ?? 'Damaged').trim(),
+        storekeeperName,
+        createdAt: nowIso,
+      };
+      await tx.objectStore('damagedStockLog').put(dmgEntry);
+    }
+  }
+
+  // 3. Zero out salesman's active section van inventory via OFFLOAD_ZERO_OUT movements
+  for (const pos of summaryBefore.positions) {
+    if (pos.netUnits > 0) {
+      const movId = createId('mov');
+      movementIds.push(movId);
+      const mov: StockMovement = {
+        id: movId,
+        dayId: input.dayId,
+        productId: pos.product.id,
+        type: 'OFFLOAD_ZERO_OUT',
+        deltaUnits: -pos.netUnits,
+        unitsPerCaseSnapshot: pos.product.unitsPerCase,
+        cesPriceSnapshot: pos.product.cesPrice,
+        outPriceSnapshot: pos.product.outPrice,
+        valueUgx: -calculateStockValue(pos.netUnits, pos.product),
+        note: `Depot offload #OF-${String(slipNumber).padStart(2, '0')} by ${storekeeperName}`,
+        timestamp: nowIso,
+      };
+      await tx.objectStore('movements').put(mov);
+    }
+  }
+
+  const offload: SectionOffloadRecord = {
+    id: offloadId,
+    dayId: input.dayId,
+    slipNumber,
+    status: 'closed_reconciled',
+    lines: input.lines,
+    empties: input.empties,
+    totalExpectedUnits,
+    totalGoodUnits,
+    totalDamagedUnits,
+    totalShortageUnits,
+    totalOverageUnits,
+    totalGoodValueUgx,
+    totalDamagedValueUgx,
+    totalShortageValueUgx,
+    totalOverageValueUgx,
+    storekeeperName,
+    confirmationChecked: true,
+    signatureDataUrl: input.signatureDataUrl || undefined,
+    note: input.note?.trim() || undefined,
+    movementIds,
+    createdAt: nowIso,
+  };
+
+  await tx.objectStore('offloads').put(offload);
+
+  // 4. Lock section ledger as Closed & Reconciled
+  const closedDay: RouteDay = {
+    ...(dayRecord ?? {
+      id: input.dayId,
+      createdAt: nowIso,
+    }),
+    status: 'closed',
+    closedAt: nowIso,
+    offloadId,
+    updatedAt: nowIso,
+  };
+  await tx.objectStore('days').put(closedDay);
+
+  await tx
+    .objectStore('syncQueue')
+    .put(makeSyncItem('section_offload', offload.id, 'upsert', offload, nowIso));
+
+  await tx.done;
+
+  const [offloads, damagedStockLog, products, days, movements, syncQueue] = await Promise.all([
+    db.getAll('offloads'),
+    db.getAll('damagedStockLog'),
+    db.getAll('products'),
+    db.getAll('days'),
+    db.getAll('movements'),
+    db.getAll('syncQueue'),
+  ]);
+  products.sort((a, b) => a.code - b.code);
+  days.sort((a, b) => b.id.localeCompare(a.id));
+  movements.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+  return {
+    ok: true,
+    offload,
+    offloads: sortOffloads(offloads),
+    damagedStockLog: sortDamagedLog(damagedStockLog),
+    products,
+    days,
+    movements,
+    syncQueue: sortSyncQueue(syncQueue),
+  };
+}
+
 /* -------------------- Settings, Days, Reset & Backup -------------------- */
 
 export async function updateSettingsRecord(
@@ -1699,6 +2053,7 @@ export async function updateSettingsRecord(
     printerPaperWidth: current?.printerPaperWidth ?? '58mm',
     expenseApprovalThresholdUgx: current?.expenseApprovalThresholdUgx ?? 50000,
     maxDiscountPct: current?.maxDiscountPct ?? 5,
+    storekeeperApprovalPin: current?.storekeeperApprovalPin ?? '2026',
     ...patch,
     updatedAt: nowIso,
   };
@@ -1734,10 +2089,22 @@ export async function clearDayMovements(dayId: string): Promise<{
   visits: ShopVisit[];
   expenses: FieldExpense[];
   deposits: CashDeposit[];
+  offloads: SectionOffloadRecord[];
+  damagedStockLog: DamagedStockEntry[];
 }> {
   const db = await getDb();
   const tx = db.transaction(
-    ['days', 'movements', 'sales', 'audits', 'visits', 'expenses', 'deposits'],
+    [
+      'days',
+      'movements',
+      'sales',
+      'audits',
+      'visits',
+      'expenses',
+      'deposits',
+      'offloads',
+      'damagedStockLog',
+    ],
     'readwrite'
   );
 
@@ -1761,6 +2128,14 @@ export async function clearDayMovements(dayId: string): Promise<{
   for (const key of depKeys) {
     await tx.objectStore('deposits').delete(key);
   }
+  const offKeys = await tx.objectStore('offloads').index('by-day').getAllKeys(dayId);
+  for (const key of offKeys) {
+    await tx.objectStore('offloads').delete(key);
+  }
+  const dmgKeys = await tx.objectStore('damagedStockLog').index('by-day').getAllKeys(dayId);
+  for (const key of dmgKeys) {
+    await tx.objectStore('damagedStockLog').delete(key);
+  }
   await tx.objectStore('audits').delete(dayId);
 
   const existingDay = await tx.objectStore('days').get(dayId);
@@ -1770,20 +2145,24 @@ export async function clearDayMovements(dayId: string): Promise<{
       status: 'draft',
       lockedAt: undefined,
       closedAt: undefined,
+      offloadId: undefined,
       updatedAt: new Date().toISOString(),
     });
   }
   await tx.done;
 
-  const [days, movements, sales, audits, visits, expenses, deposits] = await Promise.all([
-    db.getAll('days'),
-    db.getAll('movements'),
-    db.getAll('sales'),
-    db.getAll('audits'),
-    db.getAll('visits'),
-    db.getAll('expenses'),
-    db.getAll('deposits'),
-  ]);
+  const [days, movements, sales, audits, visits, expenses, deposits, offloads, damagedStockLog] =
+    await Promise.all([
+      db.getAll('days'),
+      db.getAll('movements'),
+      db.getAll('sales'),
+      db.getAll('audits'),
+      db.getAll('visits'),
+      db.getAll('expenses'),
+      db.getAll('deposits'),
+      db.getAll('offloads'),
+      db.getAll('damagedStockLog'),
+    ]);
   days.sort((a, b) => b.id.localeCompare(a.id));
   movements.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   sales.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -1795,6 +2174,8 @@ export async function clearDayMovements(dayId: string): Promise<{
     visits: sortVisits(visits),
     expenses: sortExpenses(expenses),
     deposits: sortDeposits(deposits),
+    offloads: sortOffloads(offloads),
+    damagedStockLog: sortDamagedLog(damagedStockLog),
   };
 }
 
@@ -1827,6 +2208,8 @@ export async function importBackupPayload(payload: BackupPayload): Promise<Hydra
       'paymentCollections',
       'expenses',
       'deposits',
+      'offloads',
+      'damagedStockLog',
       'syncQueue',
       'settings',
     ],
@@ -1844,6 +2227,8 @@ export async function importBackupPayload(payload: BackupPayload): Promise<Hydra
     tx.objectStore('paymentCollections').clear(),
     tx.objectStore('expenses').clear(),
     tx.objectStore('deposits').clear(),
+    tx.objectStore('offloads').clear(),
+    tx.objectStore('damagedStockLog').clear(),
     tx.objectStore('syncQueue').clear(),
     tx.objectStore('settings').clear(),
   ]);
@@ -1873,6 +2258,12 @@ export async function importBackupPayload(payload: BackupPayload): Promise<Hydra
   }
   if (payload.deposits) {
     for (const dp of payload.deposits) await tx.objectStore('deposits').put(dp);
+  }
+  if (payload.offloads) {
+    for (const ofl of payload.offloads) await tx.objectStore('offloads').put(ofl);
+  }
+  if (payload.damagedStockLog) {
+    for (const dm of payload.damagedStockLog) await tx.objectStore('damagedStockLog').put(dm);
   }
   if (payload.syncQueue) {
     for (const sq of payload.syncQueue) await tx.objectStore('syncQueue').put(sq);

@@ -171,8 +171,11 @@ export function App() {
             payments={pulse.payments}
             expenses={pulse.expenses}
             deposits={pulse.deposits}
+            offloads={pulse.offloads}
+            damagedStockLog={pulse.damagedStockLog}
             activeDayExpenses={pulse.activeDayExpenses}
             activeDayDeposits={pulse.activeDayDeposits}
+            activeDayOffload={pulse.activeDayOffload}
             syncQueue={pulse.syncQueue}
             allMovements={pulse.movements}
             activeDayMovements={pulse.activeDayMovements}
@@ -192,6 +195,8 @@ export function App() {
             onAddDeposit={pulse.addCashDeposit}
             onToggleDepositVerification={pulse.toggleDepositVerification}
             onVoidDeposit={pulse.removeCashDeposit}
+            onRecordCustomerReturn={pulse.addCustomerReturn}
+            onFinalizeOffload={pulse.submitSectionOffload}
             onSaveSettings={pulse.saveSettings}
             onSelectRouteDay={pulse.selectRouteDay}
             onResetActiveDay={pulse.resetActiveDay}

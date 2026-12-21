@@ -424,11 +424,11 @@ describe('Enterprise Upgrade Domain & DB v4', () => {
         syncQueue: pmtRes.syncQueue,
       }
     );
-    expect(payload.schemaVersion).toBe(5);
+    expect(payload.schemaVersion).toBe(6);
     const parsed = validateBackupJson(JSON.stringify(payload));
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.data.schemaVersion).toBe(5);
+      expect(parsed.data.schemaVersion).toBe(6);
       expect(parsed.data.payments).toHaveLength(1);
       expect(parsed.data.syncQueue!.length).toBeGreaterThanOrEqual(4);
     }
