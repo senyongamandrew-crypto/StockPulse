@@ -6,13 +6,12 @@ import {
   Package,
   Printer,
   RotateCcw,
-  ShieldCheck,
+  Save,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CustomerReturnSheet } from './CustomerReturnSheet';
 import { SectionOffloadSlipSheet } from './SectionOffloadSlipSheet';
-import { SignaturePad } from './SignaturePad';
 import { formatDateTime, formatSkuCode, formatUgx } from '../domain/format';
 import {
   computeExpectedOffloadItems,
@@ -74,34 +73,57 @@ export function SectionOffloadPanel({
   const [actualCrates, setActualCrates] = useState('');
   const [expectedBottles, setExpectedBottles] = useState('');
   const [actualBottles, setActualBottles] = useState('');
-  const [storekeeperName, setStorekeeperName] = useState('');
-  const [storekeeperPin, setStorekeeperPin] = useState('');
-  const [confirmationChecked, setConfirmationChecked] = useState(false);
-  const [signatureDataUrl, setSignatureDataUrl] = useState<string | undefined>(undefined);
   const [offloadNote, setOffloadNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [returnSheetOpen, setReturnSheetOpen] = useState(false);
   const [slipOpen, setSlipOpen] = useState(false);
 
-  const isClosed = activeDay.status === 'closed' && Boolean(activeDayOffload);
-
   const expectedItems = useMemo(() => computeExpectedOffloadItems(summary), [summary]);
 
-  // Reset form drafts when active day changes
+  // Populate existing offload draft when switching days or after loading saved offload
   useEffect(() => {
-    setDrafts({});
-    setExpectedCrates('');
-    setActualCrates('');
-    setExpectedBottles('');
-    setActualBottles('');
-    setStorekeeperName('');
-    setStorekeeperPin('');
-    setConfirmationChecked(false);
-    setSignatureDataUrl(undefined);
-    setOffloadNote('');
+    if (activeDayOffload) {
+      const nextDrafts: Record<string, OffloadLineDraft> = {};
+      for (const l of activeDayOffload.lines) {
+        nextDrafts[l.productId] = {
+          goodUnits: l.goodUnits,
+          damagedUnits: l.damagedUnits,
+          damageReason: l.damageReason ?? '',
+        };
+      }
+      setDrafts(nextDrafts);
+      setExpectedCrates(
+        activeDayOffload.empties.expectedCrates > 0
+          ? String(activeDayOffload.empties.expectedCrates)
+          : ''
+      );
+      setActualCrates(
+        activeDayOffload.empties.actualCrates > 0
+          ? String(activeDayOffload.empties.actualCrates)
+          : ''
+      );
+      setExpectedBottles(
+        activeDayOffload.empties.expectedBottles > 0
+          ? String(activeDayOffload.empties.expectedBottles)
+          : ''
+      );
+      setActualBottles(
+        activeDayOffload.empties.actualBottles > 0
+          ? String(activeDayOffload.empties.actualBottles)
+          : ''
+      );
+      setOffloadNote(activeDayOffload.note ?? '');
+    } else {
+      setDrafts({});
+      setExpectedCrates('');
+      setActualCrates('');
+      setExpectedBottles('');
+      setActualBottles('');
+      setOffloadNote('');
+    }
     setError(null);
-  }, [activeDay.id]);
+  }, [activeDay.id, activeDayOffload?.id]);
 
   // Keep good/damaged entry objects initialized with expected defaults when untouched
   const getDraft = (productId: string): OffloadLineDraft =>
@@ -169,24 +191,12 @@ export function SectionOffloadPanel({
     [products]
   );
 
-  const handleFinalize = async () => {
+  const handleSaveOffload = async () => {
     setError(null);
     if (preview.missingDamageReasonProducts.length > 0) {
       setError(
         `Enter a damage reason note for: ${preview.missingDamageReasonProducts.join(', ')}.`
       );
-      return;
-    }
-    if (!storekeeperName.trim()) {
-      setError('Enter the Depot Storekeeper name.');
-      return;
-    }
-    if (!confirmationChecked) {
-      setError('Check the confirmation box before closing the section.');
-      return;
-    }
-    if (!storekeeperPin.trim()) {
-      setError('Enter the Depot Storekeeper Approval PIN.');
       return;
     }
 
@@ -195,17 +205,12 @@ export function SectionOffloadPanel({
       const res = await onFinalizeOffload({
         lines: preview.lines,
         empties: preview.empties,
-        storekeeperName: storekeeperName.trim(),
-        storekeeperPin: storekeeperPin.trim(),
-        confirmationChecked,
-        signatureDataUrl,
         note: offloadNote.trim() || undefined,
       });
       if (!res.ok) {
         setError(res.error);
         return;
       }
-      setStorekeeperPin('');
       setSlipOpen(true);
     } finally {
       setSubmitting(false);
@@ -254,47 +259,43 @@ export function SectionOffloadPanel({
       {/* ---------------- Sub-View 1: Section Stock Offload & Returns ---------------- */}
       {subView === 'form' && (
         <div className="space-y-3">
-          {/* Closed & Reconciled Banner */}
-          {isClosed && activeDayOffload && (
-            <section className="space-y-2.5 rounded-2xl border border-accent-border bg-accent-soft p-4">
+          {/* Saved Offload Banner (Slip remains viewable anytime & editable) */}
+          {activeDayOffload && (
+            <section className="space-y-2 rounded-2xl border border-accent-border bg-accent-soft p-3.5">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
                     <CheckCircle2 className="h-4 w-4" />
-                    Section Closed &amp; Reconciled
-                  </p>
-                  <p className="mt-1 text-[13px] font-bold text-ink">
-                    Signed off by {activeDayOffload.storekeeperName} ·{' '}
-                    {formatDateTime(activeDayOffload.createdAt)}
+                    Offload Recorded
                   </p>
                   <p className="mt-0.5 text-[11px] text-ink-secondary tabular-nums">
-                    Van inventory reset to 0 · Good returned:{' '}
+                    Last saved {formatDateTime(activeDayOffload.createdAt)} · Good:{' '}
                     {formatUgx(activeDayOffload.totalGoodValueUgx)} · Damaged:{' '}
                     {formatUgx(activeDayOffload.totalDamagedValueUgx)} · Shortage:{' '}
                     {formatUgx(activeDayOffload.totalShortageValueUgx)}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setSlipOpen(true)}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-bold text-surface"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Slip
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setSlipOpen(true)}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-accent text-[13px] font-bold text-surface"
-              >
-                <Printer className="h-4 w-4" />
-                View / Print Section Offload Slip
-              </button>
             </section>
           )}
 
           {/* Prompt if Cash Balancing not completed yet */}
-          {!isClosed && !cashBalanced && (
+          {!cashBalanced && (
             <section className="flex items-start justify-between gap-2 rounded-xl border border-warn-border bg-warn-soft p-3 text-[12px]">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
                 <div>
                   <p className="font-bold text-warn">Cash Balancing Pending</p>
                   <p className="text-[11px] text-ink-secondary">
-                    Enter Actual Physical Cash Counted first so cash and physical stock close together.
+                    Enter Actual Physical Cash Counted first so cash and physical stock match cleanly.
                   </p>
                 </div>
               </div>
@@ -308,8 +309,7 @@ export function SectionOffloadPanel({
             </section>
           )}
 
-          {!isClosed && (
-            <>
+          <>
               {/* Automated Expected Offload Rollup Card */}
               <section className="space-y-3 rounded-2xl border border-line-strong bg-surface p-4">
                 <div className="flex items-start justify-between gap-2">
@@ -740,56 +740,8 @@ export function SectionOffloadPanel({
                 </div>
               </section>
 
-              {/* Depot Storekeeper Sign-Off & Section Close */}
+              {/* Save Offload & Generate Summary Slip */}
               <section className="space-y-3 rounded-2xl border border-line-strong bg-surface p-4">
-                <div>
-                  <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
-                    <ShieldCheck className="h-4 w-4" />
-                    Depot Storekeeper Sign-Off &amp; Section Reset
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-ink-muted">
-                    Finalizing adds Good qty to Main Depot sellable stock, logs Damaged qty to Quarantine, zeros out van inventory, and locks this section.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label
-                      htmlFor="storekeeper-name"
-                      className="mb-1 block text-[11px] font-bold text-ink"
-                    >
-                      Storekeeper Name <span className="text-danger">*</span>
-                    </label>
-                    <input
-                      id="storekeeper-name"
-                      type="text"
-                      value={storekeeperName}
-                      onChange={(e) => setStorekeeperName(e.target.value)}
-                      placeholder="Full name"
-                      className="min-h-[42px] w-full rounded-xl border border-line-strong bg-surface px-3 text-[13px] font-semibold text-ink focus:border-accent focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="storekeeper-pin"
-                      className="mb-1 block text-[11px] font-bold text-ink"
-                    >
-                      Approval PIN <span className="text-danger">*</span>
-                    </label>
-                    <input
-                      id="storekeeper-pin"
-                      type="password"
-                      inputMode="numeric"
-                      value={storekeeperPin}
-                      onChange={(e) => setStorekeeperPin(e.target.value)}
-                      placeholder="PIN"
-                      className="min-h-[42px] w-full rounded-xl border border-line-strong bg-surface px-3 text-[14px] font-bold tracking-widest text-ink focus:border-accent focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <SignaturePad value={signatureDataUrl} onChange={setSignatureDataUrl} />
-
                 <div>
                   <label
                     htmlFor="offload-note"
@@ -802,22 +754,10 @@ export function SectionOffloadPanel({
                     type="text"
                     value={offloadNote}
                     onChange={(e) => setOffloadNote(e.target.value)}
-                    placeholder="Bay number, seal status, remarks..."
+                    placeholder="Remarks on returned stock, damages, or empties..."
                     className="min-h-[40px] w-full rounded-xl border border-line bg-surface px-3 text-[12px] text-ink focus:border-accent focus:outline-none"
                   />
                 </div>
-
-                <label className="flex items-start gap-2.5 rounded-xl border border-line bg-surface-subtle/70 p-2.5 text-[12px] font-semibold text-ink">
-                  <input
-                    type="checkbox"
-                    checked={confirmationChecked}
-                    onChange={(e) => setConfirmationChecked(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 shrink-0 accent-accent"
-                  />
-                  <span>
-                    I confirm the physical offload counts, damaged quarantine stock, and empties balance for this section.
-                  </span>
-                </label>
 
                 {error && (
                   <p
@@ -831,17 +771,18 @@ export function SectionOffloadPanel({
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={() => void handleFinalize()}
+                  onClick={() => void handleSaveOffload()}
                   className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[14px] font-bold text-surface active:bg-accent-hover disabled:opacity-50"
                 >
-                  <ShieldCheck className="h-4 w-4" />
+                  <Save className="h-4 w-4" />
                   {submitting
-                    ? 'Closing Section...'
-                    : 'Finalize Offload & Close Section'}
+                    ? 'Saving...'
+                    : activeDayOffload
+                      ? 'Update Offload & View Summary Slip'
+                      : 'Save Offload & View Summary Slip'}
                 </button>
               </section>
             </>
-          )}
         </div>
       )}
 
@@ -913,8 +854,7 @@ export function SectionOffloadPanel({
                         Reason: {d.reason}
                       </p>
                       <p className="text-[10px] text-ink-muted">
-                        {d.dayId} · {formatCasesAndOut(d.damagedUnits, d.unitsPerCaseSnapshot)} ·{' '}
-                        {d.storekeeperName}
+                        {d.dayId} · {formatCasesAndOut(d.damagedUnits, d.unitsPerCaseSnapshot)}
                       </p>
                     </div>
                     <span className="shrink-0 text-[12px] font-extrabold text-danger">

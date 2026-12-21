@@ -754,7 +754,7 @@ export function useStockPulse() {
       setMovements(res.movements);
       setSyncQueue(res.syncQueue);
       setLastSavedAt(new Date().toISOString());
-      showToast('Section closed & reconciled — van inventory reset to 0.', 'ok');
+      showToast('Section offload saved — summary slip ready.', 'ok');
       return res;
     },
     [settings, showToast]

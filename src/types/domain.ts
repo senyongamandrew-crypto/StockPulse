@@ -499,7 +499,7 @@ export interface DamagedStockEntry {
   damagedUnits: number;
   valueUgx: number;
   reason: string;
-  storekeeperName: string;
+  storekeeperName?: string;
   createdAt: string;
 }
 
@@ -507,7 +507,7 @@ export interface SectionOffloadRecord {
   id: string;
   dayId: string;
   slipNumber: number;
-  status: 'closed_reconciled';
+  status: 'recorded' | 'closed_reconciled';
   lines: SectionOffloadLine[];
   empties: EmptiesReconciliation;
   totalExpectedUnits: number;
@@ -519,8 +519,8 @@ export interface SectionOffloadRecord {
   totalDamagedValueUgx: number;
   totalShortageValueUgx: number;
   totalOverageValueUgx: number;
-  storekeeperName: string;
-  confirmationChecked: true;
+  storekeeperName?: string;
+  confirmationChecked?: boolean;
   signatureDataUrl?: string;
   note?: string;
   movementIds: string[];

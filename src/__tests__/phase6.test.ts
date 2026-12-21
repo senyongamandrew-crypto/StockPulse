@@ -67,16 +67,15 @@ describe('Phase 6 — Section Stock Offload & Returns Module', () => {
     await clearAllStores();
   });
 
-  it('computes automated Expected Offload, Good/Damaged/Empties variance, Storekeeper PIN lock, depot update, quarantine log, zero-out, closed lock, slip text, and Backup v6 round-trip', async () => {
+  it('computes Expected Offload, Good/Damaged/Empties variance, updates Depot & Quarantine idempotently without Storekeeper PIN/reset, builds slip text, and round-trips Backup v6', async () => {
     const initial = await hydrateDatabase();
     const dayId = initial.settings.activeDayId;
-    const sku = initial.products[0]; // built-in SKU
+    const sku = initial.products[0];
     const u = sku.unitsPerCase;
 
     await updateSettingsRecord({
       salesmanName: 'Peter Okello',
       routeLabel: 'Mukono North',
-      storekeeperApprovalPin: '7788',
     });
 
     // Load 10 cases opening + 2 cases depot restock = 12 cases
@@ -143,7 +142,7 @@ describe('Phase 6 — Section Stock Offload & Returns Module', () => {
     // Expected = 10 + 2 + 1 - 6 - 1 = 6 cases
     expect(expectedItems[0].expectedOffloadUnits).toBe(6 * u);
 
-    // 1. Damaged without reason must be blocked
+    // 1. Damaged without reason must still be blocked
     const missingReasonPreview = computeOffloadPreview(
       expectedItems,
       {
@@ -161,13 +160,10 @@ describe('Phase 6 — Section Stock Offload & Returns Module', () => {
       dayId,
       lines: missingReasonPreview.lines,
       empties: missingReasonPreview.empties,
-      storekeeperName: 'John Kato',
-      storekeeperPin: '7788',
-      confirmationChecked: true,
     });
     expect(blockedNoReason.ok).toBe(false);
 
-    // 2. Valid categorized offload: 4 cases Good, 1 case Damaged (Leaking) => 1 case SHORT
+    // 2. Valid categorized offload saved directly (no Storekeeper PIN / name / signature / reset)
     const preview = computeOffloadPreview(
       expectedItems,
       {
@@ -185,79 +181,65 @@ describe('Phase 6 — Section Stock Offload & Returns Module', () => {
     expect(preview.empties.cratesVariance).toBe(-1);
     expect(preview.empties.bottlesVariance).toBe(-2);
 
-    // Wrong PIN fails
-    const badPin = await finalizeSectionOffload({
+    const saved = await finalizeSectionOffload({
       dayId,
       lines: preview.lines,
       empties: preview.empties,
-      storekeeperName: 'John Kato',
-      storekeeperPin: '0000',
-      confirmationChecked: true,
-    });
-    expect(badPin.ok).toBe(false);
-
-    // Unchecked confirmation fails
-    const badCheck = await finalizeSectionOffload({
-      dayId,
-      lines: preview.lines,
-      empties: preview.empties,
-      storekeeperName: 'John Kato',
-      storekeeperPin: '7788',
-      confirmationChecked: false,
-    });
-    expect(badCheck.ok).toBe(false);
-
-    // Valid Storekeeper Sign-Off succeeds!
-    const ok = await finalizeSectionOffload({
-      dayId,
-      lines: preview.lines,
-      empties: preview.empties,
-      storekeeperName: 'John Kato',
-      storekeeperPin: '7788',
-      confirmationChecked: true,
       note: 'Bay 2 check complete',
     });
-    expect(ok.ok).toBe(true);
-    if (!ok.ok) return;
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
 
     // Main Depot sellable inventory increased ONLY by Good qty (4 cases), NOT Damaged qty!
-    const updatedSku = ok.products.find((p) => p.id === sku.id)!;
-    expect(updatedSku.depotSellableUnits).toBe(4 * u);
+    expect(saved.products.find((p) => p.id === sku.id)!.depotSellableUnits).toBe(4 * u);
+    expect(saved.damagedStockLog).toHaveLength(1);
+    expect(saved.damagedStockLog[0].damagedUnits).toBe(1 * u);
+    expect(saved.damagedStockLog[0].reason).toBe('Leaking');
+    expect(saved.offload.status).toBe('recorded');
 
-    // Damaged / Quarantine log received Damaged qty (1 case, Leaking)
-    expect(ok.damagedStockLog).toHaveLength(1);
-    expect(ok.damagedStockLog[0].damagedUnits).toBe(1 * u);
-    expect(ok.damagedStockLog[0].reason).toBe('Leaking');
-
-    // Section day locked as 'closed'
-    const closedDay = ok.days.find((d) => d.id === dayId)!;
-    expect(closedDay.status).toBe('closed');
-    expect(closedDay.offloadId).toBe(ok.offload.id);
-
-    // Active section van inventory zeroed out to 0!
+    // Section is NOT closed/locked and van stock is NOT zeroed out
+    const dayAfter = saved.days.find((d) => d.id === dayId)!;
+    expect(dayAfter.status).toBe('draft');
     const summaryAfter = computeRouteDaySummary(
-      ok.products,
-      ok.movements.filter((m) => m.dayId === dayId)
+      saved.products,
+      saved.movements.filter((m) => m.dayId === dayId)
     );
-    expect(summaryAfter.byProductId.get(sku.id)!.netUnits).toBe(0);
+    expect(summaryAfter.byProductId.get(sku.id)!.netUnits).toBe(6 * u);
 
-    // Further sales/loads/returns on closed section are blocked
-    await expect(setOpeningLoadUnits(dayId, updatedSku, 5 * u)).rejects.toThrow();
-    const closedRet = await recordCustomerReturn({
+    // Re-saving updated offload replaces previous delta cleanly (idempotent — no double counting!)
+    const updatedPreview = computeOffloadPreview(
+      expectedItems,
+      {
+        [sku.id]: {
+          goodUnits: 5 * u,
+          damagedUnits: 1 * u,
+          damageReason: 'Crushed',
+        },
+      },
+      { expectedCrates: 10, actualCrates: 10, expectedBottles: 24, actualBottles: 24 }
+    );
+    const updated = await finalizeSectionOffload({
       dayId,
-      product: updatedSku,
-      totalUnits: u,
+      lines: updatedPreview.lines,
+      empties: updatedPreview.empties,
+      note: 'Updated count',
     });
-    expect(closedRet.ok).toBe(false);
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.products.find((p) => p.id === sku.id)!.depotSellableUnits).toBe(5 * u);
+    expect(updated.damagedStockLog).toHaveLength(1);
+    expect(updated.damagedStockLog[0].reason).toBe('Crushed');
+    expect(updated.offloads).toHaveLength(1);
 
-    // Slip text contains all required audit fields
+    // Slip text contains offload audit details without storekeeper sign-off / van reset text
     const afterHydrated = await hydrateDatabase();
-    const slip = buildSectionOffloadSlipText(ok.offload, afterHydrated.settings);
+    const slip = buildSectionOffloadSlipText(updated.offload, afterHydrated.settings);
     expect(slip).toContain('STOCKPULSE SECTION OFFLOAD SLIP');
-    expect(slip).toContain('CLOSED & RECONCILED');
-    expect(slip).toContain('John Kato');
-    expect(slip).toContain('Quarantine Reason: Leaking');
-    expect(slip).toContain('Empty Crates: Exp 10 | Offloaded 9 (-1)');
+    expect(slip).toContain('Quarantine Reason: Crushed');
+    expect(slip).toContain('Empty Crates: Exp 10 | Offloaded 10 (Balanced)');
+    expect(slip).not.toContain('Storekeeper');
+    expect(slip).not.toContain('reset to 0');
+    expect(slip).not.toContain('CLOSED & RECONCILED');
 
     // Backup v6 round-trip preserves offloads & damagedStockLog
     const backup = buildBackupPayload(
@@ -280,7 +262,6 @@ describe('Phase 6 — Section Stock Offload & Returns Module', () => {
     const restored = await importBackupPayload(parsed.data);
     expect(restored.offloads).toHaveLength(1);
     expect(restored.damagedStockLog).toHaveLength(1);
-    expect(restored.products.find((p) => p.id === sku.id)!.depotSellableUnits).toBe(4 * u);
-    expect(restored.settings.storekeeperApprovalPin).toBe('7788');
+    expect(restored.products.find((p) => p.id === sku.id)!.depotSellableUnits).toBe(5 * u);
   });
 });

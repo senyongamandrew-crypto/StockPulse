@@ -1789,13 +1789,16 @@ export interface FinalizeSectionOffloadInput {
   dayId: string;
   lines: SectionOffloadLine[];
   empties: EmptiesReconciliation;
-  storekeeperName: string;
-  storekeeperPin: string;
-  confirmationChecked: boolean;
-  signatureDataUrl?: string;
   note?: string;
 }
 
+/**
+ * Save or update the active section's Stock Offload & Returns record.
+ * - No Depot Storekeeper Sign-Off / PIN / Signature required.
+ * - Does NOT zero out active van stock or lock/reset the section day.
+ * - Idempotent: re-saving cleanly replaces the previous offload delta for the same day
+ *   so Main Depot sellable stock and the Damaged/Quarantine log are never double-counted.
+ */
 export async function finalizeSectionOffload(
   input: FinalizeSectionOffloadInput
 ): Promise<
@@ -1811,14 +1814,6 @@ export async function finalizeSectionOffload(
     }
   | { ok: false; error: string }
 > {
-  if (!input.confirmationChecked) {
-    return { ok: false, error: 'Confirm the physical offload quantities checkbox before signing off.' };
-  }
-  const storekeeperName = input.storekeeperName.trim();
-  if (!storekeeperName) {
-    return { ok: false, error: 'Enter the Depot Storekeeper name.' };
-  }
-
   for (const line of input.lines) {
     if (line.damagedUnits > 0 && !(line.damageReason ?? '').trim()) {
       return {
@@ -1830,56 +1825,49 @@ export async function finalizeSectionOffload(
 
   const db = await getDb();
   const tx = db.transaction(
-    [
-      'days',
-      'products',
-      'movements',
-      'offloads',
-      'damagedStockLog',
-      'syncQueue',
-      'settings',
-    ],
+    ['days', 'products', 'movements', 'offloads', 'damagedStockLog', 'syncQueue'],
     'readwrite'
   );
 
-  const [dayRecord, settings, allProducts, dayMovements, existingOffloads] = await Promise.all([
+  const [dayRecord, allProducts, existingOffloads, existingDayDamaged] = await Promise.all([
     tx.objectStore('days').get(input.dayId),
-    tx.objectStore('settings').get('primary'),
     tx.objectStore('products').getAll(),
-    tx.objectStore('movements').index('by-day').getAll(input.dayId),
-    tx.objectStore('offloads').getAll(),
+    tx.objectStore('offloads').index('by-day').getAll(input.dayId),
+    tx.objectStore('damagedStockLog').index('by-day').getAll(input.dayId),
   ]);
 
-  const abortCleanly = () => {
-    tx.done.catch(() => undefined);
-    tx.abort();
-  };
-
-  if (dayRecord?.status === 'closed') {
-    abortCleanly();
-    return { ok: false, error: 'This route section is already Closed & Reconciled.' };
-  }
-
-  const expectedPin = (
-    settings?.storekeeperApprovalPin ??
-    settings?.supervisorOverrideCode ??
-    '2026'
-  ).trim();
-  if (!expectedPin || input.storekeeperPin.trim() !== expectedPin) {
-    abortCleanly();
-    return { ok: false, error: 'Invalid Depot Storekeeper Approval PIN.' };
-  }
-
   const nowIso = new Date().toISOString();
-  const offloadId = createId('off');
-  const slipNumber =
-    existingOffloads.filter((o) => o.dayId === input.dayId).length + 1;
-
   const productById = new Map(allProducts.map((p) => [p.id, p]));
-  const summaryBefore = computeRouteDaySummary(allProducts, dayMovements);
-  const movementIds: string[] = [];
 
-  // 1. Add Good / Resellable Qty back to Main Depot sellable inventory
+  // Reverse any previous Good offload delta for this day so re-saving stays exact
+  const prevOffload = existingOffloads[0] ?? null;
+  if (prevOffload) {
+    for (const prevLine of prevOffload.lines) {
+      if (prevLine.goodUnits > 0) {
+        const product = productById.get(prevLine.productId);
+        if (product) {
+          const reverted: Product = {
+            ...product,
+            depotSellableUnits: Math.max(0, (product.depotSellableUnits ?? 0) - prevLine.goodUnits),
+            updatedAt: nowIso,
+          };
+          await tx.objectStore('products').put(reverted);
+          productById.set(product.id, reverted);
+        }
+      }
+    }
+    await tx.objectStore('offloads').delete(prevOffload.id);
+  }
+
+  // Replace previous Damaged/Quarantine log entries for this day
+  for (const oldDmg of existingDayDamaged) {
+    await tx.objectStore('damagedStockLog').delete(oldDmg.id);
+  }
+
+  const offloadId = prevOffload?.id ?? createId('off');
+  const slipNumber = prevOffload?.slipNumber ?? 1;
+
+  // 1. Add Good / Resellable Qty to Main Depot sellable inventory
   // 2. Route Damaged / Expired Qty to separate Damaged / Quarantine Stock Log
   let totalExpectedUnits = 0;
   let totalGoodUnits = 0;
@@ -1930,32 +1918,9 @@ export async function finalizeSectionOffload(
         damagedUnits: line.damagedUnits,
         valueUgx: line.damagedValueUgx,
         reason: (line.damageReason ?? 'Damaged').trim(),
-        storekeeperName,
         createdAt: nowIso,
       };
       await tx.objectStore('damagedStockLog').put(dmgEntry);
-    }
-  }
-
-  // 3. Zero out salesman's active section van inventory via OFFLOAD_ZERO_OUT movements
-  for (const pos of summaryBefore.positions) {
-    if (pos.netUnits > 0) {
-      const movId = createId('mov');
-      movementIds.push(movId);
-      const mov: StockMovement = {
-        id: movId,
-        dayId: input.dayId,
-        productId: pos.product.id,
-        type: 'OFFLOAD_ZERO_OUT',
-        deltaUnits: -pos.netUnits,
-        unitsPerCaseSnapshot: pos.product.unitsPerCase,
-        cesPriceSnapshot: pos.product.cesPrice,
-        outPriceSnapshot: pos.product.outPrice,
-        valueUgx: -calculateStockValue(pos.netUnits, pos.product),
-        note: `Depot offload #OF-${String(slipNumber).padStart(2, '0')} by ${storekeeperName}`,
-        timestamp: nowIso,
-      };
-      await tx.objectStore('movements').put(mov);
     }
   }
 
@@ -1963,7 +1928,7 @@ export async function finalizeSectionOffload(
     id: offloadId,
     dayId: input.dayId,
     slipNumber,
-    status: 'closed_reconciled',
+    status: 'recorded',
     lines: input.lines,
     empties: input.empties,
     totalExpectedUnits,
@@ -1975,28 +1940,24 @@ export async function finalizeSectionOffload(
     totalDamagedValueUgx,
     totalShortageValueUgx,
     totalOverageValueUgx,
-    storekeeperName,
-    confirmationChecked: true,
-    signatureDataUrl: input.signatureDataUrl || undefined,
     note: input.note?.trim() || undefined,
-    movementIds,
+    movementIds: [],
     createdAt: nowIso,
   };
 
   await tx.objectStore('offloads').put(offload);
 
-  // 4. Lock section ledger as Closed & Reconciled
-  const closedDay: RouteDay = {
+  // Keep existing section status (do NOT lock/reset the section day)
+  const updatedDay: RouteDay = {
     ...(dayRecord ?? {
       id: input.dayId,
+      status: 'draft' as const,
       createdAt: nowIso,
     }),
-    status: 'closed',
-    closedAt: nowIso,
     offloadId,
     updatedAt: nowIso,
   };
-  await tx.objectStore('days').put(closedDay);
+  await tx.objectStore('days').put(updatedDay);
 
   await tx
     .objectStore('syncQueue')

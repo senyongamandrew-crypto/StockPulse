@@ -42,7 +42,7 @@ export function SectionOffloadSlipSheet({
       open={Boolean(offload)}
       onClose={onClose}
       title={`Section Offload Slip · ${slipRef}`}
-      subtitle="Closed & Reconciled · Active van inventory reset to 0"
+      subtitle="Good stock returned to Main Depot · Damaged routed to Quarantine"
       footer={
         <div className="grid grid-cols-3 gap-2">
           <button
@@ -86,7 +86,7 @@ export function SectionOffloadSlipSheet({
           </div>
           <span className="inline-flex items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 text-[10px] font-bold text-accent">
             <CheckCircle2 className="h-3 w-3" />
-            Closed
+            Recorded
           </span>
         </div>
 
@@ -194,22 +194,14 @@ export function SectionOffloadSlipSheet({
           ))}
         </div>
 
-        <div className="rounded-lg border border-line bg-surface-subtle/60 p-2.5 text-[11px]">
-          <p className="font-bold text-ink">
-            Depot Storekeeper: {offload.storekeeperName} (PIN Approved)
-          </p>
-          {settings.salesmanName && (
-            <p className="text-ink-secondary">Salesman: {settings.salesmanName}</p>
-          )}
-          {offload.signatureDataUrl && (
-            <img
-              src={offload.signatureDataUrl}
-              alt="Storekeeper signature"
-              className="mt-2 max-h-[60px] rounded border border-line bg-surface p-1 object-contain"
-            />
-          )}
-          {offload.note && <p className="mt-1 text-ink-secondary">Note: {offload.note}</p>}
-        </div>
+        {(settings.salesmanName || offload.note) && (
+          <div className="rounded-lg border border-line bg-surface-subtle/60 p-2.5 text-[11px]">
+            {settings.salesmanName && (
+              <p className="font-bold text-ink">Salesman: {settings.salesmanName}</p>
+            )}
+            {offload.note && <p className="mt-0.5 text-ink-secondary">Note: {offload.note}</p>}
+          </div>
+        )}
       </div>
     </BottomSheet>
   );

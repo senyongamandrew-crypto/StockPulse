@@ -218,14 +218,13 @@ export function buildSectionOffloadSlipText(
   const slipRef = `#OF-${offload.dayId}-${String(offload.slipNumber).padStart(2, '0')}`;
   const lines: string[] = [
     'STOCKPULSE SECTION OFFLOAD SLIP',
-    `Slip: ${slipRef} | Status: CLOSED & RECONCILED`,
+    `Slip: ${slipRef}`,
     `Date: ${formatRouteDate(offload.dayId)} (${formatTime(offload.createdAt)})`,
     `Depot: ${settings.depotName}`,
     `Route / Section: ${settings.routeLabel || 'Route 01'}`,
   ];
 
   if (settings.salesmanName) lines.push(`Salesman: ${settings.salesmanName}`);
-  lines.push(`Depot Storekeeper: ${offload.storekeeperName} (PIN Verified)`);
   lines.push('--------------------------------');
 
   lines.push('SUMMARY');
@@ -277,8 +276,6 @@ export function buildSectionOffloadSlipText(
   }
 
   lines.push('--------------------------------');
-  lines.push('Active van inventory reset to 0.');
-  lines.push('Section ledger locked: Closed & Reconciled.');
 
   return lines.join('\n');
 }

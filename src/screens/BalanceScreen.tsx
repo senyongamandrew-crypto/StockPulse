@@ -225,9 +225,6 @@ export function BalanceScreen({
   const [maxDiscountDraft, setMaxDiscountDraft] = useState(
     String(settings.maxDiscountPct ?? 5)
   );
-  const [storekeeperPinDraft, setStorekeeperPinDraft] = useState(
-    settings.storekeeperApprovalPin ?? '2026'
-  );
   const [printerWidthDraft, setPrinterWidthDraft] = useState<'58mm' | '80mm'>(
     settings.printerPaperWidth ?? '58mm'
   );
@@ -249,7 +246,6 @@ export function BalanceScreen({
     setOverrideCodeDraft(settings.supervisorOverrideCode ?? '2026');
     setExpenseThresholdDraft(String(settings.expenseApprovalThresholdUgx ?? 50000));
     setMaxDiscountDraft(String(settings.maxDiscountPct ?? 5));
-    setStorekeeperPinDraft(settings.storekeeperApprovalPin ?? '2026');
     setPrinterWidthDraft(settings.printerPaperWidth ?? '58mm');
     setSyncUrlDraft(settings.syncEndpointUrl ?? '');
     setGmapsKeyDraft(settings.googleMapsApiKey ?? '');
@@ -262,7 +258,6 @@ export function BalanceScreen({
     settings.supervisorOverrideCode,
     settings.expenseApprovalThresholdUgx,
     settings.maxDiscountPct,
-    settings.storekeeperApprovalPin,
     settings.printerPaperWidth,
     settings.syncEndpointUrl,
     settings.googleMapsApiKey,
@@ -359,7 +354,7 @@ export function BalanceScreen({
         {(
           [
             { id: 'audit', label: 'Balance' },
-            { id: 'offload', label: activeDay.status === 'closed' ? 'Offload ✓' : 'Offload' },
+            { id: 'offload', label: activeDayOffload ? 'Offload ✓' : 'Offload' },
             { id: 'ledger', label: `Ledger` },
             { id: 'data', label: 'Data' },
           ] as const
@@ -647,9 +642,7 @@ export function BalanceScreen({
                     className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[13px] font-bold text-surface active:bg-accent-hover"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    {activeDay.status === 'closed'
-                      ? 'View Closed Section Offload Slip →'
-                      : 'Cash Counted — Proceed to Stock Offload & Returns →'}
+                    Cash Counted — Open Stock Offload &amp; Returns →
                   </button>
                 </div>
               )}
@@ -1508,23 +1501,6 @@ export function BalanceScreen({
               </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="ent-storekeeper-pin"
-                className="mb-1 block text-[10px] font-bold uppercase text-ink-muted"
-              >
-                Depot Storekeeper Approval PIN (Offload)
-              </label>
-              <input
-                id="ent-storekeeper-pin"
-                type="text"
-                value={storekeeperPinDraft}
-                onChange={(e) => setStorekeeperPinDraft(e.target.value)}
-                placeholder="2026"
-                className="min-h-[40px] w-full rounded-lg border border-line-strong bg-surface px-2.5 text-[12px] font-bold text-ink tabular-nums"
-              />
-            </div>
-
             <button
               type="button"
               onClick={() =>
@@ -1533,7 +1509,6 @@ export function BalanceScreen({
                   vatEnabled: vatEnabledDraft,
                   vatRatePct: 18,
                   supervisorOverrideCode: overrideCodeDraft.trim() || '2026',
-                  storekeeperApprovalPin: storekeeperPinDraft.trim() || '2026',
                   expenseApprovalThresholdUgx: Math.max(
                     0,
                     Math.round(Number(expenseThresholdDraft) || 0)
