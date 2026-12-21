@@ -4,10 +4,11 @@ import { BottomSheet } from './BottomSheet';
 import { formatSkuCode, formatUgx } from '../domain/format';
 import {
   calculateStockValue,
-  deriveUnitsPerCase,
   effectiveUnitPrice,
   formatCasesAndOut,
+  PACK_SIZE_PRESETS,
   reindexStockUnits,
+  resolveAutoPackSize,
 } from '../domain/units';
 import {
   CATEGORIES,
@@ -30,8 +31,6 @@ interface SkuEditorSheetProps {
   ) => Promise<void>;
   onDeleteCustom?: (product: Product) => Promise<void>;
 }
-
-const PACK_PRESETS = [1, 5, 6, 10, 11, 12, 16, 24, 30];
 
 export function SkuEditorSheet({
   open,
@@ -82,12 +81,8 @@ export function SkuEditorSheet({
 
   const cesPrice = Math.max(0, Math.round(Number(cesPriceInput) || 0));
   const rawOutPrice = caseOnly ? 0 : Math.max(0, Math.round(Number(outPriceInput) || 0));
-  const autoMultiplier =
-    rawOutPrice > 0
-      ? deriveUnitsPerCase(cesPrice, rawOutPrice)
-      : caseOnly
-        ? 1
-        : 12; // Editable default 12 when Out Price is blank on a new non-case-only SKU
+  const autoPack = resolveAutoPackSize(name, { caseOnly });
+  const autoMultiplier = autoPack.unitsPerCase;
 
   const effectivePack = isCustomPack
     ? Math.max(1, Math.floor(Number(packInput) || 1))
@@ -325,11 +320,7 @@ export function SkuEditorSheet({
                 Units per Case (Pack Multiplier)
               </label>
               <p className="text-[11px] font-medium text-ink-muted tabular-nums">
-                {rawOutPrice > 0
-                  ? `Auto: Math.round(${formatUgx(cesPrice, false)} / ${formatUgx(rawOutPrice, false)}) = ${autoMultiplier}`
-                  : caseOnly
-                    ? 'Auto: 1 unit/case while case-only (editable)'
-                    : 'Auto default: 12 (no Out price set yet)'}
+                Auto: {autoMultiplier} {autoMultiplier === 1 ? 'pc' : 'pcs'}/case ({autoPack.ruleLabel})
               </p>
             </div>
             {isCustomPack && (
@@ -374,7 +365,7 @@ export function SkuEditorSheet({
           </div>
 
           <div className="mt-2.5 flex flex-wrap gap-1.5">
-            {PACK_PRESETS.map((preset) => {
+            {PACK_SIZE_PRESETS.map((preset) => {
               const selected = effectivePack === preset;
               return (
                 <button

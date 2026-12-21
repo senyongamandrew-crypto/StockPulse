@@ -6,7 +6,12 @@ import { createId, computeRouteDaySummary } from '../domain/ledger';
 import { computeShopAging, evaluateCreditGate } from '../domain/credit';
 import { buildPendingEfrisMeta, computeVatBreakdown } from '../domain/efris';
 import { generateUuid, runSyncBatch, type SyncBatchOutcome } from '../domain/sync';
-import { calculateStockValue, formatCasesAndOut, reindexStockUnits } from '../domain/units';
+import {
+  calculateStockValue,
+  formatCasesAndOut,
+  reindexStockUnits,
+  resolveAutoPackSize,
+} from '../domain/units';
 import type {
   AppSettings,
   BackupPayload,
@@ -315,6 +320,25 @@ export async function hydrateDatabase(): Promise<HydratedState> {
     await Promise.all(defaults.map((p) => tx.store.put(p)));
     await tx.done;
     products = defaults;
+  } else {
+    // Sync existing Auto-mode products to the smart product-name pack rules
+    // while strictly preserving any manual custom overrides.
+    const updatedAuto: Product[] = [];
+    products = products.map((p) => {
+      if (p.isUnitsPerCaseCustom) return p;
+      const expected = resolveAutoPackSize(p.name, { caseOnly: p.outPrice <= 0 }).unitsPerCase;
+      if (p.unitsPerCase !== expected) {
+        const next: Product = { ...p, unitsPerCase: expected, updatedAt: nowIso };
+        updatedAuto.push(next);
+        return next;
+      }
+      return p;
+    });
+    if (updatedAuto.length > 0) {
+      const tx = db.transaction('products', 'readwrite');
+      await Promise.all(updatedAuto.map((p) => tx.store.put(p)));
+      await tx.done;
+    }
   }
 
   if (!settings) {

@@ -58,12 +58,31 @@ describe('Base-Unit Conversion Engine', () => {
     expect(calculateStockValue(29, caseOnlyPack12)).toBe(17000);
   });
 
-  it('derives unitsPerCase safely including zero and fractional cases', () => {
-    expect(deriveUnitsPerCase(10000, 1000)).toBe(10);
-    expect(deriveUnitsPerCase(9500, 1000)).toBe(10);
-    expect(deriveUnitsPerCase(13000, 1500)).toBe(9);
-    expect(deriveUnitsPerCase(8500, 0)).toBe(1);
-    expect(deriveUnitsPerCase(1000, 5000)).toBe(1);
+  it('resolves smart auto pack sizes by product name (no price division)', () => {
+    expect(deriveUnitsPerCase('Oner Mango 1L', 4000)).toBe(6);
+    expect(deriveUnitsPerCase('Oner Apple 1 L', 4000)).toBe(6);
+    expect(deriveUnitsPerCase('Juice 1 Litre', 3500)).toBe(6);
+    expect(deriveUnitsPerCase('Water 1 Liter', 3000)).toBe(6);
+    expect(deriveUnitsPerCase('Water 1.5L', 1500)).toBe(12); // must NOT match 1L rule!
+
+    expect(deriveUnitsPerCase('Max boom', 7500)).toBe(8);
+    expect(deriveUnitsPerCase('Max Boom Energy', 7000)).toBe(8);
+    expect(deriveUnitsPerCase('Krunch Biscuit', 2500)).toBe(8);
+
+    expect(deriveUnitsPerCase('Super pop', 3000)).toBe(20);
+    expect(deriveUnitsPerCase('Super Pop Assorted', 3000)).toBe(20);
+
+    expect(deriveUnitsPerCase('Crystal Water 500ml', 1000)).toBe(24);
+    expect(deriveUnitsPerCase('Krystal shrink', 1000)).toBe(24);
+    expect(deriveUnitsPerCase('Krystal box', 1000)).toBe(24);
+
+    // Defaults to 12 regardless of cesPrice / outPrice ratio
+    expect(deriveUnitsPerCase('Oner Pineapple 200ml', 1000)).toBe(12);
+    expect(deriveUnitsPerCase('Riham cola', 1000)).toBe(12);
+    expect(deriveUnitsPerCase('Water 600ml', 1000)).toBe(12);
+    expect(deriveUnitsPerCase('Cafe', 1600)).toBe(12);
+    // Explicit case-only SKU (outPrice <= 0) defaults to 1 pc/case
+    expect(deriveUnitsPerCase('Milk and honey', 0)).toBe(1);
   });
 
   it('computes effective unit price cleanly', () => {

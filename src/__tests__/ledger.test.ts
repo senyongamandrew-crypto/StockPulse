@@ -10,7 +10,7 @@ import type { AppSettings, RouteDay, StockMovement } from '../types/domain';
 
 describe('Route-Day Ledger Aggregation & Backups', () => {
   const catalog = buildDefaultCatalog('2026-12-20T06:00:00.000Z');
-  const oner = catalog[0]; // Oner Pineapple 200ml: Ces 10000, Out 1000, 10/ces
+  const oner = catalog[0]; // Oner Pineapple 200ml: Ces 10000, Out 1000, Default 12/ces
   const milkHoney = catalog[19]; // Milk and honey: Ces 8500, Out 0, 1/ces
 
   const sampleMovements: StockMovement[] = [
@@ -84,15 +84,15 @@ describe('Route-Day Ledger Aggregation & Backups', () => {
     expect(summary.openingSkuCount).toBe(2);
     expect(summary.restockEntryCount).toBe(1); // m4 voided!
     expect(summary.caseOnlyCount).toBe(4);
-    expect(summary.openingValueUgx).toBe(179000);
-    expect(summary.restockValueUgx).toBe(20000);
-    expect(summary.totalLoadedValueUgx).toBe(199000);
+    expect(summary.openingValueUgx).toBe(155000); // (12*10000 + 1*1000) + 4*8500
+    expect(summary.restockValueUgx).toBe(18000); // 1*10000 + 8*1000
+    expect(summary.totalLoadedValueUgx).toBe(173000);
 
     const onerPos = summary.byProductId.get(oner.id)!;
     expect(onerPos.openingUnits).toBe(145);
     expect(onerPos.restockUnits).toBe(20);
-    expect(onerPos.netUnits).toBe(165); // 16 Ces, 5 Out
-    expect(onerPos.currentValueUgx).toBe(165000);
+    expect(onerPos.netUnits).toBe(165); // 13 Ces, 9 Out at 12/ces
+    expect(onerPos.currentValueUgx).toBe(139000);
   });
 
   it('generates valid CSV with quoted cells containing commas', () => {
@@ -100,8 +100,8 @@ describe('Route-Day Ledger Aggregation & Backups', () => {
     const csv = buildStockBalanceCsv('2026-12-20', summary);
     const lines = csv.split('\r\n');
     expect(lines).toHaveLength(78); // header + all 77 SKUs
-    expect(lines[1]).toContain('"14 Ces, 5 Out"');
-    expect(lines[1]).toContain('"16 Ces, 5 Out"');
+    expect(lines[1]).toContain('"12 Ces, 1 Out"');
+    expect(lines[1]).toContain('"13 Ces, 9 Out"');
   });
 
   it('validates exported JSON backups and rejects corrupted payloads', () => {

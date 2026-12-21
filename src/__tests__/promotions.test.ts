@@ -44,16 +44,16 @@ describe('Promotion Master Engine', () => {
     expect(res.totalValueUgx).toBe(50000); // 2 * 25,000 UGX
   });
 
-  it('handles Mixed-Unit Bonus scaling and canonical overflow (20 Ces Riham -> 10 Out = 1 Ces, 0 Out)', () => {
+  it('handles Mixed-Unit Bonus scaling and canonical overflow (20 Ces Riham -> 10 Out at 12/ces)', () => {
     const paid = new Map<string, number>([
-      ['sku-07', 20 * 10], // 20 Ces Riham cola (10/ces)
+      ['sku-07', 20 * 12], // 20 Ces Riham cola (Default 12/ces)
     ]);
     const res = evaluateActivePromotions(paid, defaults, productById);
     expect(res.bonusLines).toHaveLength(1);
     expect(res.bonusLines[0].bundlesApplied).toBe(10);
     expect(res.bonusLines[0].bonusUnits).toBe(10);
-    expect(formatCasesAndOut(res.bonusLines[0].bonusUnits, 10)).toBe('1 Ces, 0 Out');
-    expect(res.totalValueUgx).toBe(9500);
+    expect(formatCasesAndOut(res.bonusLines[0].bonusUnits, 12)).toBe('0 Ces, 10 Out');
+    expect(res.totalValueUgx).toBe(10000);
   });
 
   it('counts normalized overflow loose pieces toward case thresholds', () => {
@@ -73,7 +73,7 @@ describe('Promotion Master Engine', () => {
       active: true,
       triggerProductId: 'sku-11', // Oner Appel 300ml (12/ces)
       triggerCes: 10,
-      rewardProductId: 'sku-28', // Water 600ml (5/ces, Ces 5000)
+      rewardProductId: 'sku-28', // Water 600ml (Default 12/ces, Ces 5000)
       bonusCes: 1,
       bonusOut: 0,
       createdAt: '',
@@ -84,7 +84,7 @@ describe('Promotion Master Engine', () => {
     const activeRes = evaluateActivePromotions(paid, [crossPromo], productById);
     expect(activeRes.bonusLines).toHaveLength(1);
     expect(activeRes.bonusLines[0].productId).toBe('sku-28');
-    expect(activeRes.bonusLines[0].bonusUnits).toBe(10); // 2 * 5 units/ces
+    expect(activeRes.bonusLines[0].bonusUnits).toBe(24); // 2 * 12 units/ces
     expect(activeRes.totalValueUgx).toBe(10000); // 2 * 5000 UGX
     expect(formatPromoRuleSummary(crossPromo, productById)).toContain(
       'Buy 10 Ces Oner Appel 300ml → Get 1 Ces Water 600ml Free'

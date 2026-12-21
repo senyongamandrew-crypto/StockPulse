@@ -93,7 +93,7 @@ export const RAW_DEFAULT_CATALOG: readonly RawCatalogSeed[] = [
   { code: 77, name: 'Water 320ml', category: 'Juices & Water', cesPrice: 5500, outPrice: 0 },
 ] as const;
 
-export const DEFAULT_CATALOG_VERSION = 1;
+export const DEFAULT_CATALOG_VERSION = 2;
 
 export function buildDefaultCatalog(nowIso = new Date().toISOString()): Product[] {
   return RAW_DEFAULT_CATALOG.map((item) => ({
@@ -103,7 +103,7 @@ export function buildDefaultCatalog(nowIso = new Date().toISOString()): Product[
     category: item.category,
     cesPrice: item.cesPrice,
     outPrice: item.outPrice,
-    unitsPerCase: deriveUnitsPerCase(item.cesPrice, item.outPrice),
+    unitsPerCase: deriveUnitsPerCase(item.name, item.outPrice),
     isUnitsPerCaseCustom: false,
     isBuiltIn: true,
     createdAt: nowIso,

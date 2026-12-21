@@ -31,7 +31,7 @@ export interface Product {
   outPrice: number;
   /** Multiplier: base loose units per full case */
   unitsPerCase: number;
-  /** True when user explicitly overrides unitsPerCase instead of auto-deriving from prices */
+  /** True when user explicitly overrides unitsPerCase instead of smart product-name auto rules */
   isUnitsPerCaseCustom: boolean;
   /** True for the 77 built-in Harris International catalog SKUs */
   isBuiltIn: boolean;

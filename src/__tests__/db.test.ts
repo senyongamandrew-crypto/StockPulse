@@ -41,11 +41,11 @@ describe('IndexedDB Field Ledger Persistence', () => {
     expect(initial.movements).toHaveLength(0);
 
     const dayId = initial.settings.activeDayId;
-    const oner = initial.products.find((p) => p.code === 1)!; // 10000 / 1000 = 10/ces
+    const oner = initial.products.find((p) => p.code === 1)!; // 10000 / 1000 -> Default 12/ces
     const milkHoney = initial.products.find((p) => p.code === 20)!; // case-only 8500 / 1/ces
 
-    // 1. Set opening load including overflow (1 Ces, 12 Out -> 22 base = 2 Ces, 2 Out)
-    await setOpeningLoadUnits(dayId, oner, toBaseUnits(1, 12, oner.unitsPerCase, true));
+    // 1. Set opening load including overflow (1 Ces, 14 Out at 12/ces -> 26 base = 2 Ces, 2 Out)
+    await setOpeningLoadUnits(dayId, oner, toBaseUnits(1, 14, oner.unitsPerCase, true));
     await setOpeningLoadUnits(dayId, milkHoney, toBaseUnits(5, 3, milkHoney.unitsPerCase, false));
 
     // Re-hydrate (simulates page reload offline)
@@ -55,25 +55,25 @@ describe('IndexedDB Field Ledger Persistence', () => {
       afterReload.movements.filter((m) => m.dayId === dayId)
     );
     expect(summary1.openingSkuCount).toBe(2);
-    expect(summary1.byProductId.get(oner.id)?.openingUnits).toBe(22);
-    expect(formatCasesAndOut(summary1.byProductId.get(oner.id)!.netUnits, 10)).toBe('2 Ces, 2 Out');
+    expect(summary1.byProductId.get(oner.id)?.openingUnits).toBe(26);
+    expect(formatCasesAndOut(summary1.byProductId.get(oner.id)!.netUnits, 12)).toBe('2 Ces, 2 Out');
     expect(summary1.byProductId.get(milkHoney.id)?.openingUnits).toBe(5); // loose 3 ignored
     expect(summary1.openingValueUgx).toBe(22000 + 42500);
   });
 
-  it('correctly values Oner 22 units, locks day, adds restock, voids restock, and preserves audit trail', async () => {
+  it('correctly values Oner 26 units, locks day, adds restock, voids restock, and preserves audit trail', async () => {
     const initial = await hydrateDatabase();
     const dayId = initial.settings.activeDayId;
-    const oner = initial.products.find((p) => p.code === 1)!; // 10000/1000 (10/ces)
+    const oner = initial.products.find((p) => p.code === 1)!; // 10000/1000 (Default 12/ces)
     const milkHoney = initial.products.find((p) => p.code === 20)!; // 8500 case-only
 
-    await setOpeningLoadUnits(dayId, oner, 22);
+    await setOpeningLoadUnits(dayId, oner, 26); // 2 Ces, 2 Out = 22000
     await setOpeningLoadUnits(dayId, milkHoney, 5);
     await setRouteDayStatus(dayId, 'locked');
 
     const restockMovs = await recordDepotRestocks(
       dayId,
-      [{ product: oner, cases: 3, outs: 0, totalUnits: 30 }],
+      [{ product: oner, cases: 3, outs: 0, totalUnits: 36 }],
       'Mid-day slip #14'
     );
     const restockEntry = restockMovs.find((m) => m.type === 'DEPOT_RESTOCK')!;
@@ -165,6 +165,26 @@ describe('IndexedDB Field Ledger Persistence', () => {
     expect(formatCasesAndOut(pos.restockUnits, 12)).toBe('2 Ces, 0 Out');
     expect(formatCasesAndOut(pos.netUnits, 12)).toBe('5 Ces, 0 Out');
     expect(pos.currentValueUgx).toBe(42500);
+  });
+
+  it('migrates existing Auto-mode products to smart pack rules while keeping custom overrides intact', async () => {
+    await hydrateDatabase();
+    const db = await getDb();
+    const oner = (await db.get('products', 'sku-01'))!;
+    const riham = (await db.get('products', 'sku-07'))!;
+    const superPop = (await db.get('products', 'sku-23'))!;
+    const krystal = (await db.get('products', 'sku-26'))!;
+    // Simulate legacy division-derived Auto values + one explicit custom override
+    await db.put('products', { ...oner, unitsPerCase: 10, isUnitsPerCaseCustom: false });
+    await db.put('products', { ...riham, unitsPerCase: 30, isUnitsPerCaseCustom: true });
+    await db.put('products', { ...superPop, unitsPerCase: 19, isUnitsPerCaseCustom: false });
+    await db.put('products', { ...krystal, unitsPerCase: 8, isUnitsPerCaseCustom: false });
+
+    const migrated = await hydrateDatabase();
+    expect(migrated.products.find((p) => p.id === 'sku-01')!.unitsPerCase).toBe(12); // Default
+    expect(migrated.products.find((p) => p.id === 'sku-23')!.unitsPerCase).toBe(20); // Super Pop Rule
+    expect(migrated.products.find((p) => p.id === 'sku-26')!.unitsPerCase).toBe(24); // Crystal Rule
+    expect(migrated.products.find((p) => p.id === 'sku-07')!.unitsPerCase).toBe(30); // Custom preserved!
   });
 
   it('handles adding/deleting custom SKUs, switching days, backup round-trip, restore, and clear day', async () => {

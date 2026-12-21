@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { CategoryPills, type CategoryFilter } from '../components/CategoryPills';
 import { SkuEditorSheet } from '../components/SkuEditorSheet';
 import { formatSkuCode, formatUgx } from '../domain/format';
-import { isCaseOnly } from '../domain/units';
+import { isCaseOnly, resolveAutoPackSize } from '../domain/units';
 import { CATEGORIES, type Product, type ReindexStrategy, type StockMovement } from '../types/domain';
 import type { RouteDaySummary } from '../domain/ledger';
 
@@ -234,7 +234,9 @@ export function CatalogScreen({
                   <p className="text-[13px] font-extrabold text-ink">
                     {product.unitsPerCase} / ces{' '}
                     <span className="text-[10px] font-semibold text-ink-muted">
-                      {product.isUnitsPerCaseCustom ? 'Custom' : 'Auto'}
+                      {product.isUnitsPerCaseCustom
+                        ? 'Custom'
+                        : `Auto · ${resolveAutoPackSize(product.name, { caseOnly }).ruleLabel}`}
                     </span>
                   </p>
                 </div>

@@ -8,19 +8,53 @@ export function isCaseOnly(product: Pick<Product, 'outPrice'>): boolean {
   return product.outPrice <= 0;
 }
 
+export interface AutoPackResult {
+  unitsPerCase: number;
+  ruleLabel: string;
+}
+
+export const PACK_SIZE_PRESETS = [1, 6, 8, 12, 20, 24, 30] as const;
+
 /**
- * Auto-calculate base loose units per full case from prices.
- * - When outPrice > 0: Math.round(cesPrice / outPrice), minimum 1.
- * - When outPrice <= 0 (case-only): defaults to 1 unit per case so loose sales
- *   remain disabled and 1 carton = 1 canonical unit unless overridden in Catalog.
+ * Smart case-insensitive product-name detection for Units per Case (Auto mode).
+ * Replaces legacy Math.round(cesPrice / outPrice) division guessing.
+ * - Case-only SKUs (outPrice <= 0 when flagged case-only): 1 pc/case (Case Only)
+ * - 1L, 1 L, 1 Litre, 1 Liter -> 6 pcs/case (1L Rule)
+ * - Max Boom, Krunch          -> 8 pcs/case (Max Boom / Krunch Rule)
+ * - Super Pop                 -> 20 pcs/case (Super Pop Rule)
+ * - Crystal (and Krystal)     -> 24 pcs/case (Crystal Rule)
+ * - All other products        -> 12 pcs/case (Default)
  */
-export function deriveUnitsPerCase(cesPrice: number, outPrice: number): number {
-  const safeCes = Math.max(0, Number.isFinite(cesPrice) ? cesPrice : 0);
-  const safeOut = Math.max(0, Number.isFinite(outPrice) ? outPrice : 0);
-  if (safeOut <= 0) {
-    return 1;
+export function resolveAutoPackSize(
+  productName: string,
+  options?: { caseOnly?: boolean }
+): AutoPackResult {
+  if (options?.caseOnly) {
+    return { unitsPerCase: 1, ruleLabel: 'Case Only' };
   }
-  return Math.max(1, Math.round(safeCes / safeOut));
+  const name = productName.trim();
+  if (/(?:^|[^0-9.])1\s*(?:l|litre|liter)(?![a-z0-9])/i.test(name)) {
+    return { unitsPerCase: 6, ruleLabel: '1L Rule' };
+  }
+  if (/max\s*boom|krunch/i.test(name)) {
+    return { unitsPerCase: 8, ruleLabel: 'Max Boom / Krunch Rule' };
+  }
+  if (/super\s*pop/i.test(name)) {
+    return { unitsPerCase: 20, ruleLabel: 'Super Pop Rule' };
+  }
+  if (/\b[ck]rystal\b/i.test(name)) {
+    return { unitsPerCase: 24, ruleLabel: 'Crystal Rule' };
+  }
+  return { unitsPerCase: 12, ruleLabel: 'Default' };
+}
+
+/**
+ * Convenience helper returning the auto unitsPerCase multiplier from product name.
+ * When outPrice is explicitly <= 0 (case-only SKU), defaults to 1 pc/case.
+ */
+export function deriveUnitsPerCase(productName: string, outPrice?: number): number {
+  const isExplicitCaseOnly = typeof outPrice === 'number' && outPrice <= 0;
+  return resolveAutoPackSize(productName, { caseOnly: isExplicitCaseOnly }).unitsPerCase;
 }
 
 /**
