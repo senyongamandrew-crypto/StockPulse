@@ -1,8 +1,11 @@
 import { CheckCircle2, Copy, Printer, Share2 } from 'lucide-react';
+import { useMemo } from 'react';
 import { BottomSheet } from './BottomSheet';
+import { SpreadsheetExportBar } from './SpreadsheetExportBar';
 import { formatDateTime, formatSkuCode, formatUgx } from '../domain/format';
 import { buildSectionOffloadSlipText } from '../domain/offload';
 import { copyTextToClipboard } from '../domain/report';
+import { buildSectionOffloadDataset } from '../domain/spreadsheetExport';
 import { formatCasesAndOut } from '../domain/units';
 import type { AppSettings, SectionOffloadRecord } from '../types/domain';
 
@@ -19,7 +22,12 @@ export function SectionOffloadSlipSheet({
   onClose,
   onToast,
 }: SectionOffloadSlipSheetProps) {
-  if (!offload) return null;
+  const dataset = useMemo(
+    () => (offload ? buildSectionOffloadDataset(offload, settings) : null),
+    [offload, settings]
+  );
+
+  if (!offload || !dataset) return null;
 
   const slipText = buildSectionOffloadSlipText(offload, settings);
   const slipRef = `#OF-${offload.dayId}-${String(offload.slipNumber).padStart(2, '0')}`;
@@ -27,7 +35,7 @@ export function SectionOffloadSlipSheet({
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(slipText);
     onToast(
-      ok ? 'Section Offload Summary Slip copied.' : 'Could not copy automatically.',
+      ok ? 'Section Offload Summary Slip text copied.' : 'Could not copy automatically.',
       ok ? 'ok' : 'warn'
     );
   };
@@ -42,33 +50,41 @@ export function SectionOffloadSlipSheet({
       open={Boolean(offload)}
       onClose={onClose}
       title={`Section Offload Slip · ${slipRef}`}
-      subtitle="Good stock returned to Main Depot · Damaged routed to Quarantine"
+      subtitle="Export structured Excel/CSV for Sheets, or share quick WhatsApp summary"
       footer={
-        <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => void handleCopy()}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-line-strong bg-surface text-[12px] font-bold text-ink"
-          >
-            <Copy className="h-3.5 w-3.5" />
-            Copy
-          </button>
-          <button
-            type="button"
-            onClick={handleWhatsApp}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-accent-border bg-accent-soft text-[12px] font-bold text-accent"
-          >
-            <Share2 className="h-3.5 w-3.5" />
-            WhatsApp
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-accent text-[12px] font-bold text-surface"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            Print
-          </button>
+        <div className="space-y-2">
+          <SpreadsheetExportBar
+            dataset={dataset}
+            compact
+            hint="2 Excel tabs: Section Offload + Summary & Empties · Numeric cells ready for =SUM()"
+            onToast={onToast}
+          />
+          <div className="grid grid-cols-3 gap-1.5 border-t border-line pt-2">
+            <button
+              type="button"
+              onClick={handleWhatsApp}
+              className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-line bg-surface-subtle text-[11px] font-bold text-ink-secondary"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              WhatsApp Text
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-line bg-surface-subtle text-[11px] font-bold text-ink-secondary"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Copy Text
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-line bg-surface-subtle text-[11px] font-bold text-ink-secondary"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Print
+            </button>
+          </div>
         </div>
       }
     >

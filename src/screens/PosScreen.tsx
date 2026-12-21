@@ -15,6 +15,8 @@ import { CategoryPills, type CategoryFilter } from '../components/CategoryPills'
 import { CheckoutSheet } from '../components/CheckoutSheet';
 import { QuantityStepper } from '../components/QuantityStepper';
 import { ReceiptSheet } from '../components/ReceiptSheet';
+import { SpreadsheetExportBar } from '../components/SpreadsheetExportBar';
+import { buildSalesReportDataset } from '../domain/spreadsheetExport';
 import type { ShopCreditSummary } from '../domain/credit';
 import { formatSkuCode, formatTime, formatUgx } from '../domain/format';
 import {
@@ -129,6 +131,16 @@ export function PosScreen({
   const nextReceiptNumber = useMemo(() => {
     return daySales.reduce((max, s) => Math.max(max, s.receiptNumber), 0) + 1;
   }, [daySales]);
+
+  const salesReportDataset = useMemo(
+    () =>
+      buildSalesReportDataset({
+        dayId: activeDay.id,
+        sales: daySales,
+        settings,
+      }),
+    [activeDay.id, daySales, settings]
+  );
 
   // Evaluate automatic Promotion Master rules whenever cart changes
   const appliedPromos = useMemo(
@@ -827,16 +839,29 @@ export function PosScreen({
       {/* Receipts History Log */}
       {view === 'receipts' && (
         <section className="space-y-3">
-          <div className="rounded-2xl border border-line-strong bg-surface p-4">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-ink-muted">
-              Today&apos;s Paid Sales ({activeSalesToday.length} active)
-            </p>
-            <p className="mt-1 text-[26px] font-extrabold leading-none text-ink tabular-nums">
-              {formatUgx(todayRevenueUgx)}
-            </p>
-            <p className="mt-1 text-[11px] font-medium text-ink-secondary">
-              Tap any receipt to inspect Paid vs Bonus lines, copy, or void to restore stock.
-            </p>
+          <div className="space-y-3 rounded-2xl border border-line-strong bg-surface p-4">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+                Today&apos;s Paid Sales ({activeSalesToday.length} active)
+              </p>
+              <p className="mt-1 text-[26px] font-extrabold leading-none text-ink tabular-nums">
+                {formatUgx(todayRevenueUgx)}
+              </p>
+              <p className="mt-1 text-[11px] font-medium text-ink-secondary">
+                Tap any receipt to inspect Paid vs Bonus lines, copy, or void to restore stock.
+              </p>
+            </div>
+
+            {daySales.length > 0 && (
+              <div className="border-t border-line pt-2.5">
+                <SpreadsheetExportBar
+                  dataset={salesReportDataset}
+                  compact
+                  hint="2 Excel tabs: Sales Report + Line Items · Pure numbers for =SUM()"
+                  onToast={onShowToast}
+                />
+              </div>
+            )}
           </div>
 
           {daySales.length === 0 ? (

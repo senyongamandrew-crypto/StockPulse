@@ -26,7 +26,12 @@ import { DenominationCounterSheet } from '../components/DenominationCounterSheet
 import { QuantityStepper } from '../components/QuantityStepper';
 import { RouteProgressCard } from '../components/RouteProgressCard';
 import { SectionOffloadPanel } from '../components/SectionOffloadPanel';
+import { SpreadsheetExportBar } from '../components/SpreadsheetExportBar';
 import { SupervisorPinSheet } from '../components/SupervisorPinSheet';
+import {
+  buildDailyBalancingDataset,
+  exportSpreadsheetFile,
+} from '../domain/spreadsheetExport';
 import { EXPENSE_CATEGORY_LABELS } from '../domain/expenses';
 import type { FinalizeSectionOffloadInput } from '../db/stockPulseDb';
 import {
@@ -45,7 +50,6 @@ import {
 } from '../domain/ledger';
 import {
   buildBackupPayload,
-  buildStockBalanceCsv,
   validateBackupJson,
 } from '../domain/backup';
 import { buildDailyRouteReportText, copyTextToClipboard } from '../domain/report';
@@ -292,19 +296,41 @@ export function BalanceScreen({
     [activeDay, settings, summary, cash, stockAudit, routeProgress]
   );
 
+  const balancingDataset = useMemo(
+    () =>
+      buildDailyBalancingDataset({
+        dayId: activeDay.id,
+        settings,
+        cash,
+        dayExpenses: activeDayExpenses,
+        dayDeposits: activeDayDeposits,
+        stockAudit,
+      }),
+    [activeDay.id, settings, cash, activeDayExpenses, activeDayDeposits, stockAudit]
+  );
+
   const handleCopyReport = async () => {
     const ok = await copyTextToClipboard(reportText);
     if (ok) {
-      onShowToast('Daily Route Report copied for WhatsApp/SMS.', 'ok');
+      onShowToast('Daily Route Report text copied for WhatsApp/SMS.', 'ok');
     } else {
       setReportSheetOpen(true);
     }
   };
 
-  const handleExportCsv = () => {
-    const csv = buildStockBalanceCsv(activeDay.id, summary, activeDayAudit);
-    triggerFileDownload(`stockpulse-${activeDay.id}-balance.csv`, csv, 'text/csv;charset=utf-8');
-    onShowToast('CSV reconciliation sheet exported.', 'ok');
+  const handleExportCsv = async () => {
+    const result = await exportSpreadsheetFile(balancingDataset, 'csv');
+    if (!result.ok) {
+      onShowToast(result.error, 'warn');
+      return;
+    }
+    if (result.method === 'cancelled') return;
+    onShowToast(
+      result.method === 'download'
+        ? 'Daily Balancing CSV exported.'
+        : 'Daily Balancing CSV ready to share.',
+      'ok'
+    );
   };
 
   const handleExportJson = () => {
@@ -380,26 +406,43 @@ export function BalanceScreen({
       {/* ---------------- View 1: End-of-Day Audit ---------------- */}
       {view === 'audit' && (
         <div className="space-y-3">
-          {/* One-Tap Daily Route Report CTA */}
-          <div className="grid grid-cols-[1fr_auto] gap-2">
-            <button
-              type="button"
-              onClick={() => void handleCopyReport()}
-              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[14px] font-bold text-surface active:bg-accent-hover"
-            >
-              <Copy className="h-4 w-4" strokeWidth={2.4} />
-              Copy Daily Route Report
-            </button>
-            <button
-              type="button"
-              onClick={() => setReportSheetOpen(true)}
-              aria-label="Preview daily route report"
-              className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-line-strong bg-surface px-3 text-[12px] font-bold text-ink active:bg-surface-subtle"
-            >
-              <FileText className="h-4 w-4" />
-              View
-            </button>
-          </div>
+          {/* Structured Spreadsheet Export (Primary) + WhatsApp Text Summary (Secondary) */}
+          <section className="space-y-2.5 rounded-2xl border border-line-strong bg-surface p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-accent">
+                Export Daily Balancing
+              </p>
+              <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-bold text-accent">
+                Sheets / Excel
+              </span>
+            </div>
+
+            <SpreadsheetExportBar
+              dataset={balancingDataset}
+              hint="3 Excel tabs: Reconciliation Summary, Expenses & Deposits Log, Stock Reconciliation"
+              onToast={onShowToast}
+            />
+
+            <div className="grid grid-cols-[1fr_auto] gap-1.5 border-t border-line pt-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyReport()}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-line bg-surface-subtle px-3 text-[11px] font-bold text-ink-secondary active:bg-line/40"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy WhatsApp Text Report
+              </button>
+              <button
+                type="button"
+                onClick={() => setReportSheetOpen(true)}
+                aria-label="Preview daily route report"
+                className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-line bg-surface-subtle px-3 text-[11px] font-bold text-ink-secondary active:bg-line/40"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                View
+              </button>
+            </div>
+          </section>
 
           {/* Daily Route Progress Summary */}
           <RouteProgressCard
@@ -912,7 +955,7 @@ export function BalanceScreen({
               </div>
               <button
                 type="button"
-                onClick={handleExportCsv}
+                onClick={() => void handleExportCsv()}
                 className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-line-strong bg-surface-subtle px-2.5 text-[11px] font-bold text-ink"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -1596,22 +1639,29 @@ export function BalanceScreen({
         open={reportSheetOpen}
         onClose={() => setReportSheetOpen(false)}
         title="Daily Route Report"
-        subtitle="Formatted for WhatsApp, SMS, or supervisor handoff"
+        subtitle="Export as Excel/CSV for Google Sheets, or copy plain text for WhatsApp"
         footer={
-          <button
-            type="button"
-            onClick={async () => {
-              const ok = await copyTextToClipboard(reportText);
-              if (ok) {
-                onShowToast('Daily Route Report copied.', 'ok');
-                setReportSheetOpen(false);
-              }
-            }}
-            className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[14px] font-bold text-surface"
-          >
-            <Copy className="h-4 w-4" />
-            Copy Report Text
-          </button>
+          <div className="space-y-2">
+            <SpreadsheetExportBar
+              dataset={balancingDataset}
+              compact
+              onToast={onShowToast}
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await copyTextToClipboard(reportText);
+                if (ok) {
+                  onShowToast('Daily Route Report text copied.', 'ok');
+                  setReportSheetOpen(false);
+                }
+              }}
+              className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-surface-subtle px-4 text-[12px] font-bold text-ink-secondary"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Copy Plain Text (WhatsApp / SMS)
+            </button>
+          </div>
         }
       >
         <pre className="whitespace-pre-wrap rounded-xl border border-line bg-surface-subtle p-3 font-mono text-[11px] leading-relaxed text-ink">
