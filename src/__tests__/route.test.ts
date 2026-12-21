@@ -20,12 +20,16 @@ import { buildDailyRouteReportText } from '../domain/report';
 import {
   buildGoogleMapsAppUrl,
   buildGoogleMapsEmbedUrl,
+  buildStorefrontPinIcon,
   buildSvgPinDataUrl,
+  hasValidGps,
+  SHOP_STATUS_COLORS,
 } from '../domain/googleMaps';
 import {
   buildShopMetrics,
   computeDailyRouteProgress,
   formatDistance,
+  getGoogleMapsDirectionsUrl,
   haversineDistanceKm,
 } from '../domain/route';
 import type { Shop } from '../types/domain';
@@ -91,6 +95,41 @@ describe('Route Module (Field Journey Plan & Customer Tracking)', () => {
     expect(greenPin).toContain('>1<');
     const amberPin = decodeURIComponent(buildSvgPinDataUrl(2, 'no_sale', true));
     expect(amberPin).toContain('#D97706');
+
+    // Interactive JS API storefront pins match legend colors & escape shop names safely
+    expect(SHOP_STATUS_COLORS.sale.fill).toBe('#16A34A');
+    expect(SHOP_STATUS_COLORS.no_sale.fill).toBe('#D97706');
+    expect(SHOP_STATUS_COLORS.pending.fill).toBe('#DC2626');
+
+    const saleStorePin = buildStorefrontPinIcon({
+      name: 'Kato & Sons <Main>',
+      status: 'sale',
+      showLabel: true,
+    });
+    const saleSvg = decodeURIComponent(saleStorePin.url);
+    expect(saleSvg).toContain('#16A34A');
+    expect(saleSvg).toContain('Kato &amp; Sons');
+    expect(saleSvg).not.toContain('<Main>');
+    expect(saleStorePin.anchorX).toBe(saleStorePin.width / 2);
+
+    const pendingStorePin = buildStorefrontPinIcon({
+      name: 'Corner Shop',
+      status: 'pending',
+      selected: true,
+      showLabel: false,
+    });
+    const pendingSvg = decodeURIComponent(pendingStorePin.url);
+    expect(pendingSvg).toContain('#DC2626');
+    expect(pendingSvg).toContain('#7F1D1D');
+    expect(pendingSvg).not.toContain('Corner Shop');
+
+    expect(hasValidGps({ lat: 0.3476, lng: 32.5825 })).toBe(true);
+    expect(hasValidGps({ lat: null, lng: 32.5825 })).toBe(false);
+    expect(hasValidGps({ lat: 95, lng: 32.5825 })).toBe(false);
+    expect(hasValidGps({ lat: Number.NaN, lng: 32.5825 })).toBe(false);
+    expect(getGoogleMapsDirectionsUrl(0.3476, 32.5825)).toBe(
+      'https://www.google.com/maps/dir/?api=1&destination=0.3476%2C32.5825'
+    );
   });
 
   it('tracks shops, GPS coords, reordering, auto-sale marking, no-sale visits, credit, metrics, void rollback, and v3 backup', async () => {

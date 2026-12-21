@@ -316,6 +316,7 @@ export function RouteScreen({
       {viewMode === 'map' && (
         <RouteMap
           items={filteredItems.map((i) => i.metrics)}
+          creditSummaryByShopId={creditSummaryByShopId}
           selectedShopId={selectedShopId}
           userLocation={userLocation}
           isFullscreen={mapFullscreen}
@@ -331,6 +332,10 @@ export function RouteScreen({
           googleMapsApiKey={googleMapsApiKey}
           onSaveApiKey={onSaveGoogleMapsApiKey}
           onSelectShop={(m) => setSelectedShopId(m.shop.id)}
+          onEditShop={(shop) => {
+            setEditingShop(shop);
+            setAddSheetOpen(true);
+          }}
           onStartSaleForShop={onStartSaleForShop}
           onLogNoSale={onLogNoSale}
           onResetToday={onResetToday}
