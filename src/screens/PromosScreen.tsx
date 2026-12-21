@@ -5,10 +5,12 @@ import { PromoEditorSheet } from '../components/PromoEditorSheet';
 import {
   formatPromoRuleSummary,
   formatPromoScaleExample,
+  getPromoQualifyingIds,
+  isGroupPromo,
   promoTypeLabel,
 } from '../domain/promotions';
 import { createId, type RouteDaySummary } from '../domain/ledger';
-import { formatCasesAndOut } from '../domain/units';
+import { formatCasesAndOut, safeMultiplier } from '../domain/units';
 import type { Product, Promotion } from '../types/domain';
 
 interface PromosScreenProps {
@@ -126,9 +128,20 @@ export function PromosScreen({
       {/* Promo Cards */}
       <div className="space-y-2.5">
         {filtered.map((promo) => {
+          const isGroup = isGroupPromo(promo);
+          const qualifyingIds = getPromoQualifyingIds(promo);
           const triggerPos = summary.byProductId.get(promo.triggerProductId);
           const triggerMult = triggerPos?.product.unitsPerCase ?? 1;
           const availUnits = triggerPos?.netUnits ?? 0;
+          const combinedGroupCases = isGroup
+            ? Math.round(
+                qualifyingIds.reduce((sum, id) => {
+                  const pos = summary.byProductId.get(id);
+                  if (!pos || pos.netUnits <= 0) return sum;
+                  return sum + pos.netUnits / safeMultiplier(pos.product.unitsPerCase);
+                }, 0) * 10
+              ) / 10
+            : 0;
 
           return (
             <article
@@ -151,6 +164,11 @@ export function PromosScreen({
                     >
                       {promoTypeLabel(promo.type)}
                     </span>
+                    {isGroup && (
+                      <span className="rounded border border-accent-border bg-accent-soft px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">
+                        Mix &amp; Match · {qualifyingIds.length} SKUs
+                      </span>
+                    )}
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
                         promo.active
@@ -194,7 +212,19 @@ export function PromosScreen({
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-ink-muted tabular-nums">
                 <span>{formatPromoScaleExample(promo, productById)}</span>
                 <span>
-                  On van: <strong className="text-ink">{formatCasesAndOut(availUnits, triggerMult)}</strong>
+                  {isGroup ? (
+                    <>
+                      Group on van:{' '}
+                      <strong className="text-ink">{combinedGroupCases} Ces</strong>
+                    </>
+                  ) : (
+                    <>
+                      On van:{' '}
+                      <strong className="text-ink">
+                        {formatCasesAndOut(availUnits, triggerMult)}
+                      </strong>
+                    </>
+                  )}
                 </span>
               </div>
 

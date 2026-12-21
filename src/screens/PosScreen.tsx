@@ -24,7 +24,12 @@ import {
   PRICE_TIER_LABELS,
   resolveTierPrice,
 } from '../domain/pricing';
-import { evaluateActivePromotions } from '../domain/promotions';
+import {
+  evaluateActivePromotions,
+  getPromoQualifyingIds,
+  isGroupPromo,
+  type GroupPromoRewardChoice,
+} from '../domain/promotions';
 import {
   calculateStockValue,
   formatCasesAndOut,
@@ -98,6 +103,9 @@ export function PosScreen({
   );
   const [paidCart, setPaidCart] = useState<Map<string, number>>(new Map());
   const [manualBonusCart, setManualBonusCart] = useState<Map<string, number>>(new Map());
+  const [promoRewardOverrides, setPromoRewardOverrides] = useState<Map<string, string>>(
+    new Map()
+  );
   const [expandedBonusIds, setExpandedBonusIds] = useState<Set<string>>(new Set());
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState<SaleRecord | null>(null);
@@ -142,11 +150,20 @@ export function PosScreen({
     [activeDay.id, daySales, settings]
   );
 
-  // Evaluate automatic Promotion Master rules whenever cart changes
+  // Evaluate automatic Promotion Master rules (Single SKU & Mix & Match groups) whenever cart changes
   const appliedPromos = useMemo(
-    () => evaluateActivePromotions(paidCart, promotions, productById),
-    [paidCart, promotions, productById]
+    () =>
+      evaluateActivePromotions(paidCart, promotions, productById, promoRewardOverrides),
+    [paidCart, promotions, productById, promoRewardOverrides]
   );
+
+  const setPromoRewardFlavor = (promoId: string, productId: string) => {
+    setPromoRewardOverrides((prev) => {
+      const next = new Map(prev);
+      next.set(promoId, productId);
+      return next;
+    });
+  };
 
   // Build canonical paid lines using uniform base catalog Ces/Out prices
   const paidLines = useMemo<SalePaidLine[]>(() => {
@@ -260,14 +277,16 @@ export function PosScreen({
     [shortages]
   );
 
-  // Active promo trigger indicator per SKU
+  // Active promo trigger indicator per SKU (includes every SKU inside a Mix & Match group)
   const activePromoByTrigger = useMemo(() => {
     const map = new Map<string, Promotion[]>();
     for (const p of promotions) {
       if (!p.active) continue;
-      const list = map.get(p.triggerProductId) ?? [];
-      list.push(p);
-      map.set(p.triggerProductId, list);
+      for (const triggerId of getPromoQualifyingIds(p)) {
+        const list = map.get(triggerId) ?? [];
+        list.push(p);
+        map.set(triggerId, list);
+      }
     }
     return map;
   }, [promotions]);
@@ -353,6 +372,7 @@ export function PosScreen({
   const clearCart = () => {
     setPaidCart(new Map());
     setManualBonusCart(new Map());
+    setPromoRewardOverrides(new Map());
     setExpandedBonusIds(new Set());
     setShopName('');
     setSelectedShopId(undefined);
@@ -615,6 +635,43 @@ export function PosScreen({
             </div>
           )}
 
+          {/* Active Mix & Match Free Reward Flavor Picker */}
+          {appliedPromos.groupRewardChoices.length > 0 && (
+            <section className="space-y-2 rounded-xl border border-accent-border bg-accent-soft p-3">
+              <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
+                <Sparkles className="h-3.5 w-3.5" />
+                Mix &amp; Match Free Reward Flavor
+              </p>
+              {appliedPromos.groupRewardChoices.map((choice: GroupPromoRewardChoice) => (
+                <div key={choice.promoId} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-ink">
+                    <span className="truncate">{choice.promoName}</span>
+                    <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] text-accent tabular-nums">
+                      +{choice.bonusLabel} Free ({choice.totalQualifyingCases} Ces mixed)
+                    </span>
+                  </div>
+                  <select
+                    aria-label={`Choose free reward flavor for ${choice.promoName}`}
+                    value={choice.selectedRewardProductId}
+                    onChange={(e) => setPromoRewardFlavor(choice.promoId, e.target.value)}
+                    className="min-h-[40px] w-full rounded-lg border border-accent-border bg-surface px-2.5 text-[12px] font-bold text-ink focus:border-accent focus:outline-none"
+                  >
+                    {choice.candidateProductIds.map((cid) => {
+                      const prod = productById.get(cid);
+                      const avail = summary.byProductId.get(cid)?.netUnits ?? 0;
+                      if (!prod) return null;
+                      return (
+                        <option key={cid} value={cid}>
+                          {prod.name} (Left: {formatCasesAndOut(avail, prod.unitsPerCase)})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              ))}
+            </section>
+          )}
+
           {/* Product List */}
           <div className="space-y-2.5">
             {filteredPositions.map((pos) => {
@@ -680,6 +737,7 @@ export function PosScreen({
                               {pr.bonusCes > 0 ? `${pr.bonusCes} Ces` : ''}
                               {pr.bonusCes > 0 && pr.bonusOut > 0 ? ' ' : ''}
                               {pr.bonusOut > 0 ? `${pr.bonusOut} Out` : ''} free
+                              {isGroupPromo(pr) ? ' (Mix)' : ''}
                             </span>
                           ))}
                         </div>
@@ -968,6 +1026,8 @@ export function PosScreen({
         summary={summary}
         paidLines={paidLines}
         promoBonusLines={appliedPromos.bonusLines}
+        groupRewardChoices={appliedPromos.groupRewardChoices}
+        onSelectPromoReward={setPromoRewardFlavor}
         manualBonusLines={manualBonusLines}
         totalBillUgx={totalBillUgx}
         totalBonusValueUgx={totalBonusValueUgx}

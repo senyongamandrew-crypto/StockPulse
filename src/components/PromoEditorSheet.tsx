@@ -1,15 +1,17 @@
-import { AlertTriangle, Sparkles } from 'lucide-react';
+import { AlertTriangle, Check, Layers, Search, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { BottomSheet } from './BottomSheet';
 import { formatSkuCode } from '../domain/format';
 import {
+  buildPromoGroupPresets,
   formatPromoRuleSummary,
   formatPromoScaleExample,
+  isGroupPromo,
   promoTypeLabel,
 } from '../domain/promotions';
 import { createId } from '../domain/ledger';
 import { isCaseOnly } from '../domain/units';
-import type { Product, PromoRuleType, Promotion } from '../types/domain';
+import type { Product, PromoQualifyingScope, PromoRuleType, Promotion } from '../types/domain';
 
 interface PromoEditorSheetProps {
   open: boolean;
@@ -28,17 +30,17 @@ const RULE_TYPES: ReadonlyArray<{
   {
     value: 'same_item_case',
     title: 'Same-Item Case',
-    hint: 'Buy X Ces → Get Y Ces of same SKU free',
+    hint: 'Buy X Ces → Get Y Ces free',
   },
   {
     value: 'mixed_unit',
     title: 'Mixed-Unit',
-    hint: 'Buy X Ces → Get Y Out (loose) of same SKU free',
+    hint: 'Buy X Ces → Get Y Out (loose) free',
   },
   {
     value: 'cross_product',
     title: 'Cross-Product',
-    hint: 'Buy X Ces of SKU A → Get SKU B free',
+    hint: 'Buy X Ces → Get another SKU free',
   },
 ];
 
@@ -52,6 +54,10 @@ export function PromoEditorSheet({
 }: PromoEditorSheetProps) {
   const [name, setName] = useState('');
   const [type, setType] = useState<PromoRuleType>('same_item_case');
+  const [scope, setScope] = useState<PromoQualifyingScope>('single');
+  const [qualifyingGroupName, setQualifyingGroupName] = useState('');
+  const [qualifyingProductIds, setQualifyingProductIds] = useState<string[]>([]);
+  const [groupQuery, setGroupQuery] = useState('');
   const [active, setActive] = useState(true);
   const [triggerProductId, setTriggerProductId] = useState('');
   const [triggerCesInput, setTriggerCesInput] = useState('15');
@@ -67,12 +73,21 @@ export function PromoEditorSheet({
     [products]
   );
 
+  const groupPresets = useMemo(() => buildPromoGroupPresets(products), [products]);
+
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setGroupQuery('');
     if (mode === 'edit' && promo) {
+      const editIsGroup = isGroupPromo(promo);
       setName(promo.name);
       setType(promo.type);
+      setScope(editIsGroup ? 'group' : 'single');
+      setQualifyingGroupName(promo.qualifyingGroupName ?? '');
+      setQualifyingProductIds(
+        editIsGroup ? [...new Set(promo.qualifyingProductIds ?? [])] : []
+      );
       setActive(promo.active);
       setTriggerProductId(promo.triggerProductId);
       setTriggerCesInput(String(promo.triggerCes));
@@ -84,6 +99,9 @@ export function PromoEditorSheet({
       const defaultTrigger = products.find((p) => p.id === 'sku-04')?.id ?? products[0]?.id ?? '';
       setName('');
       setType('same_item_case');
+      setScope('single');
+      setQualifyingGroupName('');
+      setQualifyingProductIds([]);
       setActive(true);
       setTriggerProductId(defaultTrigger);
       setTriggerCesInput('15');
@@ -94,11 +112,23 @@ export function PromoEditorSheet({
     }
   }, [open, mode, promo, products]);
 
+  const primaryGroupId = qualifyingProductIds[0] ?? triggerProductId;
+  const effectiveTriggerId = scope === 'group' ? primaryGroupId : triggerProductId;
   const effectiveRewardId =
-    type === 'cross_product' ? rewardProductId : triggerProductId;
-  const triggerProd = productById.get(triggerProductId);
+    type === 'cross_product' ? rewardProductId : effectiveTriggerId;
+
+  const triggerProd = productById.get(effectiveTriggerId);
   const rewardProd = productById.get(effectiveRewardId);
-  const rewardCaseOnly = rewardProd ? isCaseOnly(rewardProd) : false;
+  const rewardCaseOnly =
+    scope === 'group' && type !== 'cross_product'
+      ? qualifyingProductIds.length > 0 &&
+        qualifyingProductIds.every((id) => {
+          const p = productById.get(id);
+          return p ? isCaseOnly(p) : true;
+        })
+      : rewardProd
+        ? isCaseOnly(rewardProd)
+        : false;
 
   const triggerCes = Math.max(0, Math.floor(Number(triggerCesInput) || 0));
   const bonusCes =
@@ -108,14 +138,46 @@ export function PromoEditorSheet({
       ? 0
       : Math.max(0, Math.floor(Number(bonusOutInput) || 0));
 
+  const filteredGroupProducts = useMemo(() => {
+    const q = groupQuery.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        formatSkuCode(p.code).includes(q) ||
+        String(p.code) === q
+    );
+  }, [products, groupQuery]);
+
+  const toggleGroupSku = (productId: string) => {
+    setQualifyingProductIds((prev) =>
+      prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
+    );
+  };
+
+  const applyPreset = (presetLabel: string, ids: string[]) => {
+    setQualifyingGroupName(presetLabel);
+    setQualifyingProductIds([...ids]);
+  };
+
   const previewPromo: Promotion | null =
-    triggerProd && rewardProd && triggerCes >= 1 && (bonusCes > 0 || bonusOut > 0)
+    (scope === 'group' ? qualifyingProductIds.length > 0 : Boolean(triggerProd)) &&
+    Boolean(rewardProd) &&
+    triggerCes >= 1 &&
+    (bonusCes > 0 || bonusOut > 0)
       ? {
           id: promo?.id ?? 'preview',
           name: name.trim() || 'Untitled Promotion',
           type,
           active,
-          triggerProductId,
+          qualifyingScope: scope,
+          qualifyingGroupName:
+            scope === 'group'
+              ? qualifyingGroupName.trim() || `${qualifyingProductIds.length} Mixed SKUs`
+              : undefined,
+          qualifyingProductIds: scope === 'group' ? qualifyingProductIds : undefined,
+          triggerProductId: effectiveTriggerId,
           triggerCes,
           rewardProductId: effectiveRewardId,
           bonusCes,
@@ -127,19 +189,27 @@ export function PromoEditorSheet({
       : null;
 
   const autoSuggestedName = () => {
-    if (!triggerProd) return '';
-    if (type === 'same_item_case') return `${triggerProd.name} (${triggerCes} + ${bonusCes} Ces)`;
-    if (type === 'mixed_unit') return `${triggerProd.name} (${triggerCes} Ces + ${bonusOut} Out)`;
+    const baseLabel =
+      scope === 'group'
+        ? qualifyingGroupName.trim() || `${qualifyingProductIds.length} Mixed SKUs`
+        : triggerProd?.name ?? '';
+    if (!baseLabel) return '';
+    if (type === 'same_item_case') return `${baseLabel} (${triggerCes} + ${bonusCes} Ces)`;
+    if (type === 'mixed_unit') return `${baseLabel} (${triggerCes} Ces + ${bonusOut} Out)`;
     const rName = rewardProd?.name ?? 'Bonus';
     const qtyParts: string[] = [];
     if (bonusCes > 0) qtyParts.push(`${bonusCes} Ces`);
     if (bonusOut > 0) qtyParts.push(`${bonusOut} Out`);
-    return `${triggerProd.name} → ${qtyParts.join(' ')} ${rName}`;
+    return `${baseLabel} → ${qtyParts.join(' ')} ${rName}`;
   };
 
   const handleSave = async () => {
-    if (!triggerProd) {
+    if (scope === 'single' && !triggerProd) {
       setError('Select a qualifying trigger product.');
+      return;
+    }
+    if (scope === 'group' && qualifyingProductIds.length < 2) {
+      setError('Select at least 2 SKUs for a Mix & Match Product Group (or use Single SKU).');
       return;
     }
     if (triggerCes < 1) {
@@ -152,7 +222,7 @@ export function PromoEditorSheet({
     }
     if (type === 'mixed_unit' && rewardCaseOnly) {
       setError(
-        `${rewardProd?.name ?? 'This SKU'} is Case-Only (Out price = 0). Choose Same-Item Case or update its Out price in Catalog.`
+        'Selected product(s) are Case-Only (Out price = 0). Choose Same-Item Case or update Out prices in Catalog.'
       );
       return;
     }
@@ -171,7 +241,13 @@ export function PromoEditorSheet({
         name: finalName,
         type,
         active,
-        triggerProductId,
+        qualifyingScope: scope,
+        qualifyingGroupName:
+          scope === 'group'
+            ? qualifyingGroupName.trim() || `${qualifyingProductIds.length} Mixed SKUs`
+            : undefined,
+        qualifyingProductIds: scope === 'group' ? [...new Set(qualifyingProductIds)] : undefined,
+        triggerProductId: effectiveTriggerId,
         triggerCes,
         rewardProductId: effectiveRewardId,
         bonusCes,
@@ -192,7 +268,7 @@ export function PromoEditorSheet({
       open={open}
       onClose={onClose}
       title={mode === 'edit' ? 'Edit Promotion' : 'New Promotion Rule'}
-      subtitle="Auto-applied inside Sell (POS) whenever a rule is Active"
+      subtitle="Single SKU or Multi-SKU Mix & Match auto-applied in Sell (POS)"
       footer={
         <div className="space-y-2">
           {error && (
@@ -239,17 +315,18 @@ export function PromoEditorSheet({
                     if (rt.value === 'same_item_case') {
                       if (bonusCesInput === '0') setBonusCesInput('1');
                       setBonusOutInput('0');
-                      setRewardProductId(triggerProductId);
+                      setRewardProductId(effectiveTriggerId);
                     } else if (rt.value === 'mixed_unit') {
                       setBonusCesInput('0');
                       if (bonusOutInput === '0') setBonusOutInput('1');
-                      setRewardProductId(triggerProductId);
+                      setRewardProductId(effectiveTriggerId);
                     } else {
                       const alt =
-                        products.find((p) => p.id !== triggerProductId && p.id === 'sku-28')?.id ??
-                        products.find((p) => p.id !== triggerProductId)?.id ??
-                        triggerProductId;
-                      if (rewardProductId === triggerProductId) setRewardProductId(alt);
+                        products.find((p) => p.id !== effectiveTriggerId && p.id === 'sku-28')
+                          ?.id ??
+                        products.find((p) => p.id !== effectiveTriggerId)?.id ??
+                        effectiveTriggerId;
+                      if (rewardProductId === effectiveTriggerId) setRewardProductId(alt);
                       if (bonusCesInput === '0' && bonusOutInput === '0') setBonusCesInput('1');
                     }
                   }}
@@ -269,35 +346,209 @@ export function PromoEditorSheet({
           </p>
         </div>
 
-        {/* Qualifying Trigger Product */}
-        <div>
-          <label
-            htmlFor="promo-trigger-sku"
-            className="mb-1 block text-[12px] font-bold text-ink-secondary"
-          >
-            Qualifying Product (Buy)
-          </label>
-          <select
-            id="promo-trigger-sku"
-            value={triggerProductId}
-            onChange={(e) => {
-              const nextId = e.target.value;
-              setTriggerProductId(nextId);
-              if (type !== 'cross_product') setRewardProductId(nextId);
-            }}
-            className="min-h-[46px] w-full rounded-xl border border-line-strong bg-surface px-3 text-[14px] font-semibold text-ink focus:border-accent focus:outline-none"
-          >
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {formatSkuCode(p.code)} {p.name} ({p.unitsPerCase}/ces
-                {isCaseOnly(p) ? ' · Case only' : ''})
-              </option>
-            ))}
-          </select>
+        {/* Qualifying Scope Selector: Single SKU vs Product Group (Mix & Match) */}
+        <div className="space-y-2.5">
+          <div>
+            <p className="mb-1.5 text-[12px] font-bold text-ink-secondary">
+              Qualifying Scope (Buy)
+            </p>
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-line bg-surface-subtle p-1">
+              <button
+                type="button"
+                onClick={() => setScope('single')}
+                className={`min-h-[38px] rounded-lg px-2 text-[12px] font-bold transition-colors ${
+                  scope === 'single'
+                    ? 'border border-line-strong bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                Single SKU
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setScope('group');
+                  if (qualifyingProductIds.length === 0 && groupPresets.length > 0) {
+                    applyPreset(groupPresets[0].label, groupPresets[0].productIds);
+                  }
+                }}
+                className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 text-[12px] font-bold transition-colors ${
+                  scope === 'group'
+                    ? 'border border-accent-border bg-surface text-accent'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Mix &amp; Match
+              </button>
+            </div>
+          </div>
+
+          {scope === 'single' ? (
+            <div>
+              <label
+                htmlFor="promo-trigger-sku"
+                className="mb-1 block text-[12px] font-bold text-ink-secondary"
+              >
+                Qualifying Product (Buy)
+              </label>
+              <select
+                id="promo-trigger-sku"
+                value={triggerProductId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setTriggerProductId(nextId);
+                  if (type !== 'cross_product') setRewardProductId(nextId);
+                }}
+                className="min-h-[46px] w-full rounded-xl border border-line-strong bg-surface px-3 text-[14px] font-semibold text-ink focus:border-accent focus:outline-none"
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {formatSkuCode(p.code)} {p.name} ({p.unitsPerCase}/ces
+                    {isCaseOnly(p) ? ' · Case only' : ''})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="space-y-2.5 rounded-xl border border-accent-border bg-accent-soft/45 p-3">
+              {/* Quick Preset Groups */}
+              <div>
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-accent">
+                  Quick Preset Groups
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {groupPresets.map((preset) => {
+                    const isSelected =
+                      qualifyingGroupName === preset.label &&
+                      qualifyingProductIds.length === preset.productIds.length &&
+                      preset.productIds.every((id) => qualifyingProductIds.includes(id));
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyPreset(preset.label, preset.productIds)}
+                        className={`min-h-[30px] rounded-full border px-2.5 text-[11px] font-bold transition-colors ${
+                          isSelected
+                            ? 'border-accent bg-accent text-surface'
+                            : 'border-accent-border bg-surface text-accent hover:bg-accent-soft'
+                        }`}
+                      >
+                        {preset.label} ({preset.productIds.length})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Group Name */}
+              <div>
+                <label
+                  htmlFor="promo-group-name"
+                  className="mb-1 block text-[11px] font-bold text-ink-secondary"
+                >
+                  Group Name
+                </label>
+                <input
+                  id="promo-group-name"
+                  type="text"
+                  value={qualifyingGroupName}
+                  onChange={(e) => setQualifyingGroupName(e.target.value)}
+                  placeholder="e.g., All Oner 200ml"
+                  className="min-h-[40px] w-full rounded-lg border border-line-strong bg-surface px-2.5 text-[13px] font-semibold text-ink focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              {/* Searchable Multi-Select SKU Checklist */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-ink tabular-nums">
+                    {qualifyingProductIds.length} SKU
+                    {qualifyingProductIds.length === 1 ? '' : 's'} selected
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const visibleIds = filteredGroupProducts.map((p) => p.id);
+                        setQualifyingProductIds((prev) => [
+                          ...new Set([...prev, ...visibleIds]),
+                        ]);
+                      }}
+                      className="font-bold text-accent"
+                    >
+                      Select Visible
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQualifyingProductIds([])}
+                      className="font-bold text-ink-muted"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                  <input
+                    type="search"
+                    value={groupQuery}
+                    onChange={(e) => setGroupQuery(e.target.value)}
+                    placeholder="Filter SKUs by name, ml, or category..."
+                    className="min-h-[38px] w-full rounded-lg border border-line bg-surface pl-8 pr-8 text-[12px] text-ink focus:border-accent focus:outline-none"
+                  />
+                  {groupQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear SKU filter"
+                      onClick={() => setGroupQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-[190px] divide-y divide-line overflow-y-auto rounded-lg border border-line bg-surface">
+                  {filteredGroupProducts.map((p) => {
+                    const checked = qualifyingProductIds.includes(p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => toggleGroupSku(p.id)}
+                        className={`flex w-full items-center gap-2 px-2.5 py-2 text-left text-[12px] transition-colors ${
+                          checked ? 'bg-accent-soft/60' : 'hover:bg-surface-subtle'
+                        }`}
+                      >
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                            checked
+                              ? 'border-accent bg-accent text-surface'
+                              : 'border-line-strong bg-surface'
+                          }`}
+                        >
+                          {checked && <Check className="h-3 w-3" strokeWidth={3} />}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-semibold text-ink">
+                          {formatSkuCode(p.code)} {p.name}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-medium text-ink-muted tabular-nums">
+                          {p.unitsPerCase}/ces
+                          {isCaseOnly(p) ? ' · Case' : ''}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Cross-Product Reward SKU */}
-        {type === 'cross_product' && (
+        {/* Reward SKU / Mix & Match Hint */}
+        {type === 'cross_product' ? (
           <div>
             <label
               htmlFor="promo-reward-sku"
@@ -319,6 +570,14 @@ export function PromoEditorSheet({
               ))}
             </select>
           </div>
+        ) : (
+          scope === 'group' && (
+            <p className="rounded-lg border border-line bg-surface-subtle/70 px-3 py-2 text-[11px] font-medium text-ink-secondary">
+              Free reward flavor picker appears automatically in <strong>Sell (POS)</strong> —
+              salesman chooses any qualifying SKU from this group (defaults to primary flavor in
+              the cart).
+            </p>
+          )
         )}
 
         {/* Quantities */}
@@ -384,8 +643,8 @@ export function PromoEditorSheet({
           <p className="flex items-start gap-2 rounded-xl border border-warn-border bg-warn-soft p-2.5 text-[12px] font-semibold text-warn">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              {rewardProd?.name} is Case-Only (Out price = 0), so loose bonus bottles cannot be
-              awarded until you set an Out price in Catalog.
+              Selected qualifying SKU(s) are Case-Only (Out price = 0), so loose bonus bottles
+              cannot be awarded until you set an Out price in Catalog.
             </span>
           </p>
         )}
@@ -396,6 +655,7 @@ export function PromoEditorSheet({
             <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-accent">
               <Sparkles className="h-3.5 w-3.5" />
               Rule Preview · {promoTypeLabel(previewPromo.type)}
+              {scope === 'group' ? ' · Mix & Match' : ''}
             </div>
             <p className="mt-1 text-[13px] font-bold text-ink">
               {formatPromoRuleSummary(previewPromo, productById)}
@@ -419,7 +679,7 @@ export function PromoEditorSheet({
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder={autoSuggestedName() || 'e.g., Rock boom 500ml (15 + 1 Ces)'}
+            placeholder={autoSuggestedName() || 'e.g., All Oner 200ml (2 Ces + 1 Out)'}
             className="min-h-[44px] w-full rounded-xl border border-line-strong bg-surface px-3 text-[14px] font-medium text-ink focus:border-accent focus:outline-none"
           />
         </div>

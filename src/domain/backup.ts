@@ -183,6 +183,20 @@ export function validateBackupJson(
       ) {
         return { ok: false, error: `Invalid promotion record: ${String(promo.name ?? promo.id ?? '')}.` };
       }
+      if (
+        promo.qualifyingScope !== undefined &&
+        promo.qualifyingScope !== 'single' &&
+        promo.qualifyingScope !== 'group'
+      ) {
+        return { ok: false, error: `Invalid promotion scope: ${String(promo.name ?? promo.id ?? '')}.` };
+      }
+      if (
+        promo.qualifyingProductIds !== undefined &&
+        (!Array.isArray(promo.qualifyingProductIds) ||
+          !promo.qualifyingProductIds.every((id) => typeof id === 'string'))
+      ) {
+        return { ok: false, error: `Invalid promotion group SKUs: ${String(promo.name ?? promo.id ?? '')}.` };
+      }
     }
   }
 

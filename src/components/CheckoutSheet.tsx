@@ -17,6 +17,7 @@ import { evaluateCreditGate, type ShopCreditSummary } from '../domain/credit';
 import { computeVatBreakdown } from '../domain/efris';
 import { formatSkuCode, formatUgx } from '../domain/format';
 import { PRICE_TIER_LABELS } from '../domain/pricing';
+import type { GroupPromoRewardChoice } from '../domain/promotions';
 import {
   formatCasesAndOut,
   fromBaseUnits,
@@ -48,6 +49,8 @@ interface CheckoutSheetProps {
   summary: RouteDaySummary;
   paidLines: SalePaidLine[];
   promoBonusLines: SaleBonusLine[];
+  groupRewardChoices?: GroupPromoRewardChoice[];
+  onSelectPromoReward?: (promoId: string, productId: string) => void;
   manualBonusLines: SaleBonusLine[];
   totalBillUgx: number;
   totalBonusValueUgx: number;
@@ -102,6 +105,8 @@ export function CheckoutSheet({
   summary,
   paidLines,
   promoBonusLines,
+  groupRewardChoices = [],
+  onSelectPromoReward,
   manualBonusLines,
   totalBillUgx: grossBillUgx,
   totalBonusValueUgx,
@@ -586,23 +591,57 @@ export function CheckoutSheet({
               <Sparkles className="h-3.5 w-3.5" />
               Promo Bonus (Free) · Auto-Applied
             </p>
-            <div className="mt-2 space-y-1.5">
-              {promoBonusLines.map((b, i) => (
-                <div
-                  key={`${b.promoId ?? b.productId}-${i}`}
-                  className="flex items-center justify-between gap-2 text-[12px]"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-bold text-ink">{b.productName}</p>
-                    <p className="text-[11px] text-ink-secondary tabular-nums">
-                      {b.promoName} · {b.reason}
-                    </p>
+            <div className="mt-2 space-y-2">
+              {promoBonusLines.map((b, i) => {
+                const choice = b.promoId
+                  ? groupRewardChoices.find((g) => g.promoId === b.promoId)
+                  : undefined;
+                return (
+                  <div
+                    key={`${b.promoId ?? b.productId}-${i}`}
+                    className="space-y-1.5 text-[12px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate font-bold text-ink">{b.productName}</p>
+                        <p className="text-[11px] text-ink-secondary tabular-nums">
+                          {b.promoName} · {b.reason}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded border border-accent-border bg-surface px-1.5 py-0.5 font-extrabold text-accent tabular-nums">
+                        +{formatCasesAndOut(b.bonusUnits, b.unitsPerCaseSnapshot)} · 0 UGX
+                      </span>
+                    </div>
+                    {choice && onSelectPromoReward && (
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor={`checkout-promo-reward-${choice.promoId}`}
+                          className="shrink-0 text-[10px] font-bold uppercase tracking-wide text-accent"
+                        >
+                          Free Flavor:
+                        </label>
+                        <select
+                          id={`checkout-promo-reward-${choice.promoId}`}
+                          value={choice.selectedRewardProductId}
+                          onChange={(e) => onSelectPromoReward(choice.promoId, e.target.value)}
+                          className="min-h-[34px] min-w-0 flex-1 rounded-lg border border-accent-border bg-surface px-2 text-[11px] font-bold text-ink focus:border-accent focus:outline-none"
+                        >
+                          {choice.candidateProductIds.map((cid) => {
+                            const prod = productById.get(cid);
+                            const avail = summary.byProductId.get(cid)?.netUnits ?? 0;
+                            if (!prod) return null;
+                            return (
+                              <option key={cid} value={cid}>
+                                {prod.name} (Left: {formatCasesAndOut(avail, prod.unitsPerCase)})
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    )}
                   </div>
-                  <span className="shrink-0 rounded border border-accent-border bg-surface px-1.5 py-0.5 font-extrabold text-accent tabular-nums">
-                    +{formatCasesAndOut(b.bonusUnits, b.unitsPerCaseSnapshot)} · 0 UGX
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}

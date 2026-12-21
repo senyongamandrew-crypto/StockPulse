@@ -101,16 +101,24 @@ export interface StockMovement {
 
 export type PromoRuleType = 'same_item_case' | 'mixed_unit' | 'cross_product';
 
+export type PromoQualifyingScope = 'single' | 'group';
+
 export interface Promotion {
   id: string;
   name: string;
   type: PromoRuleType;
   active: boolean;
-  /** SKU that must be purchased in paid cases to qualify */
+  /** 'single' (default for legacy rules) or 'group' (Mix & Match across multiple SKUs) */
+  qualifyingScope?: PromoQualifyingScope;
+  /** Display name for a Mix & Match group (e.g., "All Oner 200ml", "All Sodas & Malts") */
+  qualifyingGroupName?: string;
+  /** Qualifying SKU IDs when qualifyingScope === 'group' */
+  qualifyingProductIds?: string[];
+  /** SKU that must be purchased in paid cases (primary SKU when qualifyingScope === 'group') */
   triggerProductId: string;
   /** Paid cases required per promo bundle (must be >= 1) */
   triggerCes: number;
-  /** Reward SKU (same as triggerProductId for same_item_case & mixed_unit) */
+  /** Reward SKU (same as triggerProductId for single same_item/mixed_unit; default flavor for group) */
   rewardProductId: string;
   /** Free cases earned per bundle */
   bonusCes: number;
