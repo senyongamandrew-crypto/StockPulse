@@ -18,6 +18,7 @@ import type {
   StockMovement,
   SyncQueueItem,
 } from '../types/domain';
+import { normalizeBarcode, normalizePackBarcodes } from './barcodes';
 import { escapeCsvCell } from './format';
 import { formatCasesAndOut, fromBaseUnits } from './units';
 import type { RouteDaySummary } from './ledger';
@@ -138,6 +139,38 @@ export function validateBackupJson(
         error: `Invalid product record detected: ${String(prod.name ?? prod.id ?? 'unknown')}.`,
       };
     }
+    if (prod.barcode !== undefined && typeof prod.barcode !== 'string') {
+      return {
+        ok: false,
+        error: `Invalid barcode on product: ${String(prod.name ?? prod.id ?? 'unknown')}.`,
+      };
+    }
+    if (prod.packBarcodes !== undefined) {
+      if (!Array.isArray(prod.packBarcodes)) {
+        return {
+          ok: false,
+          error: `Invalid pack barcodes on product: ${String(prod.name ?? prod.id ?? 'unknown')}.`,
+        };
+      }
+      for (const pack of prod.packBarcodes) {
+        const entry = pack as Record<string, unknown>;
+        if (
+          !entry ||
+          typeof entry !== 'object' ||
+          typeof entry.barcode !== 'string' ||
+          entry.barcode.trim().length === 0 ||
+          typeof entry.units !== 'number' ||
+          !Number.isFinite(entry.units) ||
+          entry.units < 1 ||
+          (entry.label !== undefined && typeof entry.label !== 'string')
+        ) {
+          return {
+            ok: false,
+            error: `Invalid pack barcode on product: ${String(prod.name ?? prod.id ?? 'unknown')}.`,
+          };
+        }
+      }
+    }
   }
 
   for (const d of obj.days) {
@@ -226,10 +259,16 @@ export function validateBackupJson(
       app: 'StockPulse',
       schemaVersion,
       exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
-      products: (obj.products as Product[]).map((p) => ({
-        ...p,
-        category: p.category as ProductCategory,
-      })),
+      products: (obj.products as Product[]).map((p) => {
+        const next: Product = { ...p, category: p.category as ProductCategory };
+        const barcode = normalizeBarcode(p.barcode ?? '');
+        if (barcode) next.barcode = barcode;
+        else delete next.barcode;
+        const packs = normalizePackBarcodes(p.packBarcodes);
+        if (packs) next.packBarcodes = packs;
+        else delete next.packBarcodes;
+        return next;
+      }),
       days: obj.days as RouteDay[],
       movements: obj.movements as StockMovement[],
       promotions: Array.isArray(obj.promotions) ? (obj.promotions as Promotion[]) : undefined,
@@ -278,6 +317,12 @@ export function validateBackupJson(
         storekeeperApprovalPin: settingsRaw.storekeeperApprovalPin
           ? String(settingsRaw.storekeeperApprovalPin)
           : '2026',
+        operatorRole:
+          settingsRaw.operatorRole === 'manager'
+            ? 'manager'
+            : settingsRaw.operatorRole === 'salesman'
+              ? 'salesman'
+              : 'owner',
         updatedAt:
           typeof settingsRaw.updatedAt === 'string'
             ? settingsRaw.updatedAt
@@ -296,6 +341,7 @@ export function buildStockBalanceCsv(
     'Route Date',
     'SKU Code',
     'Product Name',
+    'Barcode',
     'Category',
     'Ces Price (UGX)',
     'Out Price (UGX)',
@@ -338,6 +384,7 @@ export function buildStockBalanceCsv(
       dayId,
       p.code,
       p.name,
+      p.barcode ?? '',
       p.category,
       p.cesPrice,
       p.outPrice,

@@ -22,6 +22,7 @@ export function App() {
   const [syncSheetOpen, setSyncSheetOpen] = useState(false);
   const [expenseSheetOpen, setExpenseSheetOpen] = useState(false);
   const [paymentReceipt, setPaymentReceipt] = useState<PaymentCollection | null>(null);
+  const [stockBarcode, setStockBarcode] = useState<string | null>(null);
   const { isOnline, isPersisted } = useOnlineStatus();
   const pulse = useStockPulse();
 
@@ -92,6 +93,7 @@ export function App() {
             onLockDay={pulse.lockActiveDay}
             onUnlockDay={pulse.unlockActiveDay}
             onAddRestocks={pulse.addRestocks}
+            onShowToast={pulse.showToast}
             onOpenCatalogForSku={(productId) => {
               setFocusProductId(productId);
               setActiveTab('catalog');
@@ -115,6 +117,11 @@ export function App() {
             onVoidSale={pulse.voidSale}
             onNavigate={setActiveTab}
             onShowToast={pulse.showToast}
+            canAddStock={pulse.settings.operatorRole !== 'salesman'}
+            onOpenStockWithBarcode={(barcode) => {
+              setStockBarcode(barcode);
+              setActiveTab('catalog');
+            }}
           />
         )}
 
@@ -216,6 +223,9 @@ export function App() {
             onClearFocus={() => setFocusProductId(null)}
             onSaveProduct={pulse.saveProduct}
             onDeleteCustom={pulse.removeCustomProduct}
+            onQuickRestock={pulse.quickRestock}
+            initialBarcode={stockBarcode}
+            onClearInitialBarcode={() => setStockBarcode(null)}
           />
         )}
       </main>

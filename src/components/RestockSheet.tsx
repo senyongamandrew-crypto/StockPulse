@@ -1,7 +1,9 @@
-import { Search, Plus, PackagePlus, X } from 'lucide-react';
+import { Search, Plus, PackagePlus, ScanBarcode, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { BarcodeScanner, type ScanFeedback } from './BarcodeScanner';
 import { BottomSheet } from './BottomSheet';
 import { QuantityStepper } from './QuantityStepper';
+import { findProductByBarcode } from '../domain/barcodes';
 import { formatSkuCode, formatUgx } from '../domain/format';
 import {
   calculateStockValue,
@@ -19,6 +21,8 @@ interface RestockSheetProps {
   initialProductId?: string | null;
   onClose: () => void;
   onSubmit: (lines: RestockLineInput[], note?: string) => Promise<void>;
+  /** Optional toast bridge so scans confirm with the app-wide toast */
+  onShowToast?: (msg: string, tone?: 'default' | 'ok' | 'warn') => void;
 }
 
 export function RestockSheet({
@@ -27,11 +31,15 @@ export function RestockSheet({
   initialProductId,
   onClose,
   onSubmit,
+  onShowToast,
 }: RestockSheetProps) {
   const [query, setQuery] = useState('');
   const [note, setNote] = useState('');
   const [entries, setEntries] = useState<Map<string, number>>(new Map());
   const [submitting, setSubmitting] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
+  const [lastScan, setLastScan] = useState<{ name: string; units: number } | null>(null);
   const casesAnchorRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
@@ -40,6 +48,10 @@ export function RestockSheet({
       setNote('');
       setEntries(new Map());
       casesAnchorRef.current = new Map();
+      setLastScan(null);
+      setUnknownBarcode(null);
+    } else {
+      setScannerOpen(false);
     }
   }, [open, initialProductId]);
 
@@ -100,6 +112,34 @@ export function RestockSheet({
     });
   };
 
+  /** Functional add so back-to-back scans on a supplier invoice never overwrite each other. */
+  const addUnits = (productId: string, deltaUnits: number) => {
+    setEntries((prev) => {
+      const next = new Map(prev);
+      const current = next.get(productId) ?? 0;
+      const nextUnits = Math.max(0, current + deltaUnits);
+      if (nextUnits <= 0) next.delete(productId);
+      else next.set(productId, nextUnits);
+      return next;
+    });
+  };
+
+  const handleScan = (raw: string): ScanFeedback => {
+    const match = findProductByBarcode(products, raw);
+    if (!match) {
+      setUnknownBarcode(raw.trim());
+      return { status: 'error' };
+    }
+    setUnknownBarcode(null);
+    addUnits(match.product.id, match.units);
+    setLastScan({ name: match.product.name, units: match.units });
+    onShowToast?.(
+      `+${match.units} ${match.product.name}${match.pack ? ` · ${match.label}` : ''}`,
+      'ok'
+    );
+    return { status: 'ok' };
+  };
+
   const handleConfirm = async () => {
     if (selectedSummary.lines === 0 || submitting) return;
     setSubmitting(true);
@@ -125,6 +165,7 @@ export function RestockSheet({
   };
 
   return (
+    <>
     <BottomSheet
       open={open}
       onClose={onClose}
@@ -172,6 +213,22 @@ export function RestockSheet({
             placeholder="e.g., Mid-day top-up slip #14"
             className="min-h-[44px] w-full rounded-lg border border-line-strong bg-surface px-3 text-[14px] font-medium text-ink placeholder:text-ink-muted/75 focus:border-accent focus:outline-none"
           />
+        </div>
+
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky px-3 text-[13px] font-extrabold text-surface active:bg-sky-hover"
+          >
+            <ScanBarcode className="h-4 w-4" strokeWidth={2.5} />
+            Scan supplier invoice items
+          </button>
+          {lastScan && (
+            <span className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-sky-border bg-sky-soft px-2 text-[10px] font-bold text-sky">
+              Last: +{lastScan.units}
+            </span>
+          )}
         </div>
 
         <div className="relative">
@@ -289,5 +346,57 @@ export function RestockSheet({
         </div>
       </div>
     </BottomSheet>
+
+      <BarcodeScanner
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScan={handleScan}
+        title="Scan Restock Items"
+        subtitle="Scan item after item — quantities stack on this restock slip"
+        doneLabel="Back to Slip"
+        banner={
+          unknownBarcode ? (
+            <div className="space-y-2 rounded-xl border border-danger-border bg-danger-soft p-2.5">
+              <p className="inline-flex items-center gap-1.5 text-[12px] font-extrabold text-danger">
+                Barcode not found · <span className="tabular-nums">{unknownBarcode}</span>
+              </p>
+              <p className="text-[11px] font-semibold text-danger/90">
+                Add this product in Stock Control first, then scan again to receive it.
+              </p>
+              <button
+                type="button"
+                onClick={() => setUnknownBarcode(null)}
+                className="min-h-[38px] w-full rounded-lg border border-danger-border bg-surface text-[11px] font-extrabold text-danger"
+              >
+                Retry
+              </button>
+            </div>
+          ) : null
+        }
+        summary={
+          <div className="rounded-xl border border-surface/25 bg-ink/80 px-3 py-2 backdrop-blur-sm">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wide text-surface/65">
+              <span>Restock slip</span>
+              <span className="tabular-nums">
+                {selectedSummary.lines} SKU{selectedSummary.lines === 1 ? '' : 's'}
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-end justify-between gap-2">
+              <p className="text-[18px] font-extrabold leading-none text-surface tabular-nums">
+                +{formatUgx(selectedSummary.totalValue)}
+              </p>
+              <span className="text-[10px] font-semibold text-surface/65 tabular-nums">
+                {selectedSummary.totalUnits} pcs
+              </span>
+            </div>
+            {lastScan && (
+              <p className="mt-1 truncate text-[10px] font-bold text-sky">
+                Last: +{lastScan.units} {lastScan.name}
+              </p>
+            )}
+          </div>
+        }
+      />
+    </>
   );
 }

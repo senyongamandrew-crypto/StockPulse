@@ -188,7 +188,8 @@ describe('IndexedDB Field Ledger Persistence', () => {
   });
 
   it('handles adding/deleting custom SKUs, switching days, backup round-trip, restore, and clear day', async () => {
-    await hydrateDatabase();
+    const initialDay = await hydrateDatabase();
+    const initialDayId = initialDay.settings.activeDayId;
     const customSku: Product = {
       id: 'sku-custom-78',
       code: 78,
@@ -237,9 +238,9 @@ describe('IndexedDB Field Ledger Persistence', () => {
     const afterAttemptBuiltInDel = await deleteCustomProduct('sku-01');
     expect(afterAttemptBuiltInDel).toHaveLength(77);
 
-    // Clear active day movements
-    const cleared = await clearDayMovements('2026-12-21');
+    // Clear active day movements (day id is derived from today's local date)
+    const cleared = await clearDayMovements(initialDayId);
     expect(cleared.movements).toHaveLength(0);
-    expect(cleared.days.find((d) => d.id === '2026-12-21')?.status).toBe('draft');
+    expect(cleared.days.find((d) => d.id === initialDayId)?.status).toBe('draft');
   });
 });

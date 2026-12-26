@@ -218,6 +218,9 @@ export function BalanceScreen({
   const [salesmanDraft, setSalesmanDraft] = useState(settings.salesmanName);
   const [depotDraft, setDepotDraft] = useState(settings.depotName);
   const [routeDraft, setRouteDraft] = useState(settings.routeLabel);
+  const [operatorRoleDraft, setOperatorRoleDraft] = useState<'owner' | 'manager' | 'salesman'>(
+    settings.operatorRole ?? 'owner'
+  );
   const [tinDraft, setTinDraft] = useState(settings.companyTin ?? '');
   const [vatEnabledDraft, setVatEnabledDraft] = useState(settings.vatEnabled ?? true);
   const [overrideCodeDraft, setOverrideCodeDraft] = useState(
@@ -245,6 +248,7 @@ export function BalanceScreen({
     setSalesmanDraft(settings.salesmanName);
     setDepotDraft(settings.depotName);
     setRouteDraft(settings.routeLabel);
+    setOperatorRoleDraft(settings.operatorRole ?? 'owner');
     setTinDraft(settings.companyTin ?? '');
     setVatEnabledDraft(settings.vatEnabled ?? true);
     setOverrideCodeDraft(settings.supervisorOverrideCode ?? '2026');
@@ -257,6 +261,7 @@ export function BalanceScreen({
     settings.salesmanName,
     settings.depotName,
     settings.routeLabel,
+    settings.operatorRole,
     settings.companyTin,
     settings.vatEnabled,
     settings.supervisorOverrideCode,
@@ -1397,6 +1402,29 @@ export function BalanceScreen({
                 />
               </div>
             </div>
+            <div>
+              <label
+                htmlFor="profile-role"
+                className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-ink-muted"
+              >
+                Operator Role (stock &amp; scan permissions)
+              </label>
+              <select
+                id="profile-role"
+                value={operatorRoleDraft}
+                onChange={(e) =>
+                  setOperatorRoleDraft(e.target.value as 'owner' | 'manager' | 'salesman')
+                }
+                className="min-h-[44px] w-full rounded-lg border border-line-strong bg-surface px-3 text-[13px] font-semibold text-ink focus:border-accent focus:outline-none"
+              >
+                <option value="owner">Owner · full stock control</option>
+                <option value="manager">Manager · full stock control</option>
+                <option value="salesman">Salesman · Till only (no Add to Stock)</option>
+              </select>
+              <p className="mt-1 text-[10px] font-medium text-ink-muted">
+                Owner / Manager see the “Add to Stock” action when a Till barcode is unknown.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() =>
@@ -1404,6 +1432,7 @@ export function BalanceScreen({
                   salesmanName: salesmanDraft.trim(),
                   depotName: depotDraft.trim() || 'Harris International Uganda',
                   routeLabel: routeDraft.trim() || 'Route 01',
+                  operatorRole: operatorRoleDraft,
                 })
               }
               className="min-h-[44px] w-full rounded-lg bg-accent px-4 text-[13px] font-bold text-surface"

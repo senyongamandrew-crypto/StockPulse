@@ -5,12 +5,19 @@ import { getLocalDateId } from '../domain/format';
 import { createId, computeRouteDaySummary } from '../domain/ledger';
 import { computeShopAging, evaluateCreditGate } from '../domain/credit';
 import { buildPendingEfrisMeta, computeVatBreakdown } from '../domain/efris';
+import {
+  findBarcodeOwner,
+  normalizeBarcode,
+  normalizePackBarcodes,
+  productBarcodeEntries,
+} from '../domain/barcodes';
 import { generateUuid, runSyncBatch, type SyncBatchOutcome } from '../domain/sync';
 import {
   calculateStockValue,
   formatCasesAndOut,
   reindexStockUnits,
   resolveAutoPackSize,
+  safeMultiplier,
 } from '../domain/units';
 import type {
   AppSettings,
@@ -45,7 +52,7 @@ interface StockPulseDB extends DBSchema {
   products: {
     key: string;
     value: Product;
-    indexes: { 'by-code': number; 'by-category': string };
+    indexes: { 'by-code': number; 'by-category': string; 'by-barcode': string };
   };
   days: {
     key: string;
@@ -119,18 +126,22 @@ interface StockPulseDB extends DBSchema {
 }
 
 const DB_NAME = 'stockpulse_field_ledger';
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 
 let dbPromise: Promise<IDBPDatabase<StockPulseDB>> | null = null;
 
 export function getDb(): Promise<IDBPDatabase<StockPulseDB>> {
   if (!dbPromise) {
     dbPromise = openDB<StockPulseDB>(DB_NAME, DB_VERSION, {
-      upgrade(db) {
+      upgrade(db, _oldVersion, _newVersion, tx) {
         if (!db.objectStoreNames.contains('products')) {
           const prodStore = db.createObjectStore('products', { keyPath: 'id' });
           prodStore.createIndex('by-code', 'code', { unique: false });
           prodStore.createIndex('by-category', 'category', { unique: false });
+          prodStore.createIndex('by-barcode', 'barcode', { unique: false });
+        } else if (!tx.objectStore('products').indexNames.contains('by-barcode')) {
+          // v7 non-destructive upgrade: offline scan lookups get an IndexedDB barcode index
+          tx.objectStore('products').createIndex('by-barcode', 'barcode', { unique: false });
         }
         if (!db.objectStoreNames.contains('days')) {
           db.createObjectStore('days', { keyPath: 'id' });
@@ -339,6 +350,30 @@ export async function hydrateDatabase(): Promise<HydratedState> {
       await Promise.all(updatedAuto.map((p) => tx.store.put(p)));
       await tx.done;
     }
+
+    // Normalize stored barcode payloads (trimmed strings, leading zeros preserved) so the
+    // Till scanner, Stock Control scanner, and backups always compare identical values.
+    const updatedBarcodes: Product[] = [];
+    products = products.map((p) => {
+      const rawBarcode = p.barcode;
+      const normalized = normalizeBarcode(rawBarcode ?? '');
+      const packs = normalizePackBarcodes(p.packBarcodes);
+      const barcodeChanged = rawBarcode !== undefined && normalized !== rawBarcode;
+      const packsChanged = JSON.stringify(packs ?? null) !== JSON.stringify(p.packBarcodes ?? null);
+      if (!barcodeChanged && !packsChanged) return p;
+      const next: Product = { ...p, updatedAt: nowIso };
+      if (normalized) next.barcode = normalized;
+      else delete next.barcode;
+      if (packs) next.packBarcodes = packs;
+      else delete next.packBarcodes;
+      updatedBarcodes.push(next);
+      return next;
+    });
+    if (updatedBarcodes.length > 0) {
+      const tx = db.transaction('products', 'readwrite');
+      await Promise.all(updatedBarcodes.map((p) => tx.store.put(p)));
+      await tx.done;
+    }
   }
 
   if (!settings) {
@@ -360,6 +395,7 @@ export async function hydrateDatabase(): Promise<HydratedState> {
       expenseApprovalThresholdUgx: 50000,
       maxDiscountPct: 5,
       storekeeperApprovalPin: '2026',
+      operatorRole: 'owner',
       updatedAt: nowIso,
     };
     await db.put('settings', newSettings);
@@ -371,7 +407,8 @@ export async function hydrateDatabase(): Promise<HydratedState> {
     settings.googleMapsApiKey === undefined ||
     settings.expenseApprovalThresholdUgx === undefined ||
     settings.maxDiscountPct === undefined ||
-    settings.storekeeperApprovalPin === undefined
+    settings.storekeeperApprovalPin === undefined ||
+    settings.operatorRole === undefined
   ) {
     const upgraded: AppSettings = {
       ...settings,
@@ -385,6 +422,7 @@ export async function hydrateDatabase(): Promise<HydratedState> {
       expenseApprovalThresholdUgx: settings.expenseApprovalThresholdUgx ?? 50000,
       maxDiscountPct: settings.maxDiscountPct ?? 5,
       storekeeperApprovalPin: settings.storekeeperApprovalPin ?? '2026',
+      operatorRole: settings.operatorRole ?? 'owner',
       updatedAt: nowIso,
     };
     await db.put('settings', upgraded);
@@ -620,6 +658,36 @@ export async function voidMovement(
   return all;
 }
 
+/**
+ * Unique Barcode Guard — throws a human-readable error when a barcode is already in use by
+ * another active product. Callers surface this with a one-tap link to the existing product.
+ */
+export async function assertBarcodeAvailable(product: Product): Promise<void> {
+  const db = await getDb();
+  const all = await db.getAll('products');
+  const incoming = productBarcodeEntries({
+    ...product,
+    packBarcodes: normalizePackBarcodes(product.packBarcodes),
+    barcode: normalizeBarcode(product.barcode ?? ''),
+  } as Product);
+  const seen = new Set<string>();
+  for (const entry of incoming) {
+    const key = entry.barcode.toLowerCase();
+    if (seen.has(key)) {
+      throw new Error(`Barcode ${entry.barcode} is listed twice on this product.`);
+    }
+    seen.add(key);
+    const owner = findBarcodeOwner(all, entry.barcode, product.id);
+    if (owner) {
+      throw new Error(
+        `Barcode ${entry.barcode} is already used by ${owner.product.name} (#${String(
+          owner.product.code
+        ).padStart(2, '0')}). Open that SKU to receive stock instead.`
+      );
+    }
+  }
+}
+
 export async function saveProductRecord(
   product: Product,
   options?: {
@@ -630,10 +698,21 @@ export async function saveProductRecord(
   }
 ): Promise<{ products: Product[]; movements: StockMovement[] }> {
   const db = await getDb();
+  const normalizedBarcode = normalizeBarcode(product.barcode ?? '');
+  const normalizedPacks = normalizePackBarcodes(product.packBarcodes);
+  const cleanProduct: Product = { ...product };
+  if (normalizedBarcode) cleanProduct.barcode = normalizedBarcode;
+  else delete cleanProduct.barcode;
+  if (normalizedPacks) cleanProduct.packBarcodes = normalizedPacks;
+  else delete cleanProduct.packBarcodes;
+
+  // Unique Barcode Guard runs before the write transaction so no partial product is stored.
+  await assertBarcodeAvailable(cleanProduct);
+
   const tx = db.transaction(['products', 'movements'], 'readwrite');
   const nowIso = new Date().toISOString();
 
-  await tx.objectStore('products').put({ ...product, updatedAt: nowIso });
+  await tx.objectStore('products').put({ ...cleanProduct, updatedAt: nowIso });
 
   if (
     options?.previousUnitsPerCase &&
@@ -726,6 +805,165 @@ export async function saveProductRecord(
   products.sort((a, b) => a.code - b.code);
   movements.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   return { products, movements };
+}
+
+/* -------------------- Scan-to-Receive: atomic stock + price + cost update -------------------- */
+
+export interface ScannedRestockInput {
+  dayId: string;
+  productId: string;
+  /** Base loose units received (packs x pack units) */
+  addedUnits: number;
+  /** Packs received as entered on the quick sheet (e.g. 2) */
+  packs: number;
+  /** Base units contained in one pack as selected (e.g. 24 for a carton) */
+  packUnits: number;
+  /** Label of the selected pack, e.g. "Carton (24 pcs)" */
+  packLabel?: string;
+  /** Supplier purchase cost for one full case in UGX (null/undefined keeps the previous cost) */
+  costPerCaseUgx?: number | null;
+  /** Current selling price per full case in UGX (persisted so prices stay editable) */
+  cesPrice: number;
+  /** Current selling price per loose piece in UGX (0 keeps the SKU case-only) */
+  outPrice: number;
+  /** Operator name recorded on the movement for the audit trail */
+  actorName: string;
+  /** Barcode that triggered this receipt (audit only) */
+  scannedBarcode?: string;
+  note?: string;
+}
+
+export interface ScannedRestockResult {
+  products: Product[];
+  movements: StockMovement[];
+  product: Product;
+  previousUnits: number;
+  newUnits: number;
+  addedUnits: number;
+  unitCostUgx: number | null;
+  weightedUnitCostUgx: number | null;
+}
+
+function netUnitsFromMovements(movements: StockMovement[]): number {
+  const reversed = new Set<string>();
+  for (const m of movements) {
+    if (m.type === 'VOID_REVERSAL' && m.reversesMovementId) reversed.add(m.reversesMovementId);
+  }
+  let total = 0;
+  for (const m of movements) {
+    if (m.type === 'VOID_REVERSAL' || reversed.has(m.id)) continue;
+    total += m.deltaUnits;
+  }
+  return total;
+}
+
+/**
+ * Atomic Scan-to-Receive write: one IndexedDB transaction updates the product (selling prices,
+ * supplier cost, weighted average unit cost) AND appends the immutable stock receipt movement
+ * carrying timestamp, actor, previous qty, added qty, and new qty.
+ */
+export async function recordScannedRestock(
+  input: ScannedRestockInput
+): Promise<ScannedRestockResult> {
+  const addedUnits = Math.max(0, Math.floor(Number(input.addedUnits) || 0));
+  if (addedUnits <= 0) {
+    throw new Error('Enter the quantity received before saving.');
+  }
+  const db = await getDb();
+  const day = await db.get('days', input.dayId);
+  if (day?.status === 'closed') {
+    throw new Error('This route section is Closed & Reconciled.');
+  }
+
+  const tx = db.transaction(['products', 'movements'], 'readwrite');
+  const nowIso = new Date().toISOString();
+  const product = await tx.objectStore('products').get(input.productId);
+  if (!product) {
+    tx.abort();
+    throw new Error('This product no longer exists in the local catalog.');
+  }
+
+  const dayIdx = tx.objectStore('movements').index('by-day-product');
+  const dayMovements = await dayIdx.getAll([input.dayId, input.productId]);
+  const previousUnits = netUnitsFromMovements(dayMovements);
+  const newUnits = previousUnits + addedUnits;
+
+  const unitsPerCase = safeMultiplier(product.unitsPerCase);
+  const costPerCase =
+    typeof input.costPerCaseUgx === 'number' && Number.isFinite(input.costPerCaseUgx)
+      ? Math.max(0, input.costPerCaseUgx)
+      : null;
+  const unitCostUgx = costPerCase !== null ? costPerCase / unitsPerCase : null;
+
+  let weightedUnitCostUgx = product.weightedUnitCostUgx ?? unitCostUgx ?? null;
+  if (unitCostUgx !== null) {
+    const heldUnits = Math.max(0, previousUnits);
+    const heldCost = product.weightedUnitCostUgx ?? unitCostUgx;
+    const totalUnits = heldUnits + addedUnits;
+    weightedUnitCostUgx =
+      totalUnits > 0 ? (heldUnits * heldCost + addedUnits * unitCostUgx) / totalUnits : unitCostUgx;
+    weightedUnitCostUgx = Math.round(weightedUnitCostUgx * 100) / 100;
+  }
+
+  const nextCesPrice = Math.max(0, Math.round(Number(input.cesPrice) || 0));
+  const nextOutPrice = Math.max(0, Math.round(Number(input.outPrice) || 0));
+
+  const updatedProduct: Product = {
+    ...product,
+    cesPrice: nextCesPrice > 0 ? nextCesPrice : product.cesPrice,
+    outPrice: nextOutPrice,
+    updatedAt: nowIso,
+  };
+  if (costPerCase !== null) updatedProduct.lastCostPerCaseUgx = costPerCase;
+  if (weightedUnitCostUgx !== null) updatedProduct.weightedUnitCostUgx = weightedUnitCostUgx;
+  updatedProduct.lastReceivedPackUnits = Math.max(1, Math.floor(input.packUnits || unitsPerCase));
+  await tx.objectStore('products').put(updatedProduct);
+
+  const packLabel = input.packLabel?.trim();
+  const scanNote =
+    input.note?.trim() ||
+    (packLabel
+      ? `Scan-to-receive · ${Math.max(1, Math.floor(input.packs || 1))} × ${packLabel}`
+      : 'Scan-to-receive');
+
+  const movement: StockMovement = {
+    id: createId('mov'),
+    dayId: input.dayId,
+    productId: product.id,
+    type: 'DEPOT_RESTOCK',
+    deltaUnits: addedUnits,
+    unitsPerCaseSnapshot: unitsPerCase,
+    cesPriceSnapshot: updatedProduct.cesPrice,
+    outPriceSnapshot: updatedProduct.outPrice,
+    valueUgx: calculateStockValue(addedUnits, updatedProduct),
+    enteredCes: Math.max(0, Math.floor(input.packs || 0)),
+    enteredOut: 0,
+    note: scanNote,
+    stockBeforeUnits: previousUnits,
+    stockAfterUnits: newUnits,
+    actorName: input.actorName.trim() || 'Operator',
+    timestamp: nowIso,
+  };
+  if (unitCostUgx !== null) movement.unitCostUgx = Math.round(unitCostUgx * 100) / 100;
+  if (input.scannedBarcode) movement.scannedBarcode = normalizeBarcode(input.scannedBarcode);
+  await tx.objectStore('movements').put(movement);
+  await tx.done;
+
+  const products = await db.getAll('products');
+  products.sort((a, b) => a.code - b.code);
+  const movements = await db.getAll('movements');
+  movements.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+  return {
+    products,
+    movements,
+    product: updatedProduct,
+    previousUnits,
+    newUnits,
+    addedUnits,
+    unitCostUgx,
+    weightedUnitCostUgx,
+  };
 }
 
 export async function deleteCustomProduct(productId: string): Promise<Product[]> {

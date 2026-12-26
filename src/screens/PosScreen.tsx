@@ -9,9 +9,19 @@ import {
   ChevronRight,
   Lock,
   MapPin,
+  ScanBarcode,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { BarcodeScanner, type ScanFeedback } from '../components/BarcodeScanner';
 import { CategoryPills, type CategoryFilter } from '../components/CategoryPills';
+import {
+  findProductByBarcode,
+  normalizeBarcode,
+  productBarcodeEntries,
+  productMatchesBarcodeQuery,
+  type BarcodeMatch,
+} from '../domain/barcodes';
+import { useKeyboardWedgeScanner } from '../hooks/useKeyboardWedgeScanner';
 import { CheckoutSheet } from '../components/CheckoutSheet';
 import { QuantityStepper } from '../components/QuantityStepper';
 import { ReceiptSheet } from '../components/ReceiptSheet';
@@ -70,6 +80,10 @@ interface PosScreenProps {
   onVoidSale: (sale: SaleRecord, reason?: string) => Promise<void>;
   onNavigate: (tab: TabId) => void;
   onShowToast: (msg: string, tone?: 'default' | 'ok' | 'warn') => void;
+  /** Owner/Manager only: jump to Stock Control with the unknown barcode pre-filled */
+  onOpenStockWithBarcode: (barcode: string) => void;
+  /** Role gate for the "Add to Stock" quick action */
+  canAddStock: boolean;
 }
 
 type PosView = 'sell' | 'receipts';
@@ -89,6 +103,8 @@ export function PosScreen({
   onVoidSale,
   onNavigate,
   onShowToast,
+  onOpenStockWithBarcode,
+  canAddStock,
 }: PosScreenProps) {
   const [view, setView] = useState<PosView>('sell');
   const [query, setQuery] = useState('');
@@ -109,6 +125,9 @@ export function PosScreen({
   const [expandedBonusIds, setExpandedBonusIds] = useState<Set<string>>(new Set());
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState<SaleRecord | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanUnknown, setScanUnknown] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (preselectedShop) {
@@ -311,6 +330,12 @@ export function PosScreen({
     ];
   }, [products, inStockOnly, summary.byProductId, summary.loadedSkuCount]);
 
+  /** Typing a full barcode in the search bar resolves to the exact SKU. */
+  const exactBarcodeMatch = useMemo(
+    () => (query.trim() ? findProductByBarcode(products, query.trim()) : null),
+    [products, query]
+  );
+
   const filteredPositions = useMemo(() => {
     const q = query.trim().toLowerCase();
     return summary.positions.filter((pos) => {
@@ -329,7 +354,9 @@ export function PosScreen({
         p.name.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
         formatSkuCode(p.code).includes(q) ||
-        String(p.code) === q
+        String(p.code) === q ||
+        productMatchesBarcodeQuery(p, q) ||
+        productBarcodeEntries(p).some((entry) => entry.barcode.toLowerCase().includes(q))
       );
     });
   }, [
@@ -341,6 +368,11 @@ export function PosScreen({
     manualBonusCart,
     appliedPromos.totalBonusUnitsByProduct,
   ]);
+
+  const receiptUnitCount = useMemo(
+    () => paidLines.reduce((sum, line) => sum + line.paidUnits, 0),
+    [paidLines]
+  );
 
   const setPaidUnits = (productId: string, nextUnits: number) => {
     setPaidCart((prev) => {
@@ -360,6 +392,54 @@ export function PosScreen({
     });
   };
 
+  /* -------------------- Scan-to-Receipt -------------------- */
+
+  /** Adds a scanned barcode straight onto the active receipt (1 unit, or a whole pack). */
+  const addScannedToCart = (match: BarcodeMatch): string => {
+    const product = match.product;
+    const units = Math.max(1, match.units);
+    const before = paidCart.get(product.id) ?? 0;
+    const after = before + units;
+    setPaidUnits(product.id, after);
+    const addedValue =
+      calculateTierLineValue(after, product, activeTier) -
+      calculateTierLineValue(before, product, activeTier);
+    const onVan = summary.byProductId.get(product.id)?.netUnits ?? 0;
+    const overStock = after > onVan;
+    const packNote = match.pack ? ` · ${match.label}` : '';
+    const message = `+${units} ${product.name}${packNote} · ${formatUgx(addedValue)}${
+      overStock ? ` · only ${formatCasesAndOut(onVan, product.unitsPerCase)} on van` : ''
+    }`;
+    onShowToast(message, overStock ? 'warn' : 'ok');
+    return message;
+  };
+
+  const handleTillScan = (raw: string): ScanFeedback => {
+    const match = findProductByBarcode(products, raw);
+    if (!match) {
+      setScanUnknown(normalizeBarcode(raw));
+      return { status: 'error' };
+    }
+    setScanUnknown(null);
+    const message = addScannedToCart(match);
+    return { status: 'ok', message };
+  };
+
+  /** USB/Bluetooth laser scanner: adds straight to the receipt, no modal. */
+  const handleWedgeScan = (raw: string) => {
+    const match = findProductByBarcode(products, raw);
+    if (!match) {
+      onShowToast(`Barcode not found · ${normalizeBarcode(raw)}`, 'warn');
+      return;
+    }
+    addScannedToCart(match);
+  };
+
+  useKeyboardWedgeScanner({
+    enabled: view === 'sell' && !scannerOpen && !checkoutOpen && !selectedReceipt,
+    onScan: handleWedgeScan,
+  });
+
   const toggleBonusPanel = (productId: string) => {
     setExpandedBonusIds((prev) => {
       const next = new Set(prev);
@@ -377,6 +457,7 @@ export function PosScreen({
     setShopName('');
     setSelectedShopId(undefined);
     setActiveTier('wholesale');
+    setScanUnknown(null);
     onClearPreselectedShop();
   };
 
@@ -580,23 +661,42 @@ export function PosScreen({
                   strokeWidth={2.2}
                 />
                 <input
+                  ref={searchInputRef}
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search product or #code..."
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    const match = findProductByBarcode(products, query);
+                    if (!match) return;
+                    e.preventDefault();
+                    addScannedToCart(match);
+                    setQuery('');
+                  }}
+                  placeholder="Search product, SKU, or barcode..."
                   aria-label="Search products to sell"
-                  className="min-h-[46px] w-full rounded-xl border border-line-strong bg-surface pl-9 pr-9 text-[15px] font-medium text-ink placeholder:text-ink-muted/75 focus:border-accent focus:outline-none"
+                  className="min-h-[46px] w-full rounded-xl border border-line-strong bg-surface pl-9 pr-[92px] text-[15px] font-medium text-ink placeholder:text-ink-muted/75 focus:border-accent focus:outline-none"
                 />
-                {query && (
+                <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-1">
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery('')}
+                      aria-label="Clear POS search"
+                      className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-subtle"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setQuery('')}
-                    aria-label="Clear POS search"
-                    className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-subtle"
+                    onClick={() => setScannerOpen(true)}
+                    aria-label="Scan barcode to receipt"
+                    className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-lg bg-sky text-surface active:bg-sky-hover"
                   >
-                    <X className="h-4 w-4" />
+                    <ScanBarcode className="h-[18px] w-[18px]" strokeWidth={2.5} />
                   </button>
-                )}
+                </div>
               </div>
               <button
                 type="button"
@@ -617,6 +717,28 @@ export function PosScreen({
               selected={category}
               onSelect={setCategory}
             />
+
+            {exactBarcodeMatch && (
+              <button
+                type="button"
+                onClick={() => {
+                  addScannedToCart(exactBarcodeMatch);
+                  setQuery('');
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-xl border border-sky-border bg-sky-soft px-3 py-2 text-left"
+              >
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-bold text-sky">
+                  <ScanBarcode className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    Barcode match · {exactBarcodeMatch.product.name}
+                    {exactBarcodeMatch.pack ? ` · ${exactBarcodeMatch.label}` : ''}
+                  </span>
+                </span>
+                <span className="shrink-0 rounded bg-sky px-2 py-1 text-[11px] font-extrabold text-surface">
+                  Add +{exactBarcodeMatch.units}
+                </span>
+              </button>
+            )}
           </div>
 
           {summary.loadedSkuCount === 0 && (
@@ -725,6 +847,12 @@ export function PosScreen({
                           ? ''
                           : ` · Out ${formatUgx(tierPrice.outPrice, false)} · ${product.unitsPerCase}/ces`}
                       </p>
+                      {product.barcode && (
+                        <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-sky tabular-nums">
+                          <ScanBarcode className="h-2.5 w-2.5" />
+                          {product.barcode}
+                        </p>
+                      )}
                       {triggeredPromos.length > 0 && (
                         <div className="mt-1 flex flex-wrap gap-1">
                           {triggeredPromos.map((pr) => (
@@ -1010,6 +1138,82 @@ export function PosScreen({
           </div>
         </div>
       )}
+
+      {/* Live rear-camera scan-to-receipt (shared component, continuous mode) */}
+      <BarcodeScanner
+        open={scannerOpen}
+        onClose={() => {
+          setScannerOpen(false);
+          setScanUnknown(null);
+        }}
+        onScan={handleTillScan}
+        title="Scan to Receipt"
+        subtitle={`Receipt ${shopName.trim() || `#R${String(nextReceiptNumber).padStart(2, '0')}`} · camera stays open`}
+        doneLabel="View Receipt"
+        banner={
+          scanUnknown ? (
+            <div className="space-y-2 rounded-xl border border-danger-border bg-danger-soft p-2.5">
+              <p className="inline-flex items-center gap-1.5 text-[12px] font-extrabold text-danger">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                Barcode not found · <span className="tabular-nums">{scanUnknown}</span>
+              </p>
+              <div className={`grid gap-1.5 ${canAddStock ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                <button
+                  type="button"
+                  onClick={() => setScanUnknown(null)}
+                  className="min-h-[40px] rounded-lg border border-danger-border bg-surface px-2 text-[11px] font-extrabold text-danger"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScannerOpen(false);
+                    setQuery('');
+                    setScanUnknown(null);
+                    window.setTimeout(() => searchInputRef.current?.focus(), 80);
+                  }}
+                  className="min-h-[40px] rounded-lg border border-line-strong bg-surface px-2 text-[11px] font-extrabold text-ink"
+                >
+                  Search manually
+                </button>
+                {canAddStock && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code = scanUnknown;
+                      setScannerOpen(false);
+                      setScanUnknown(null);
+                      onOpenStockWithBarcode(code);
+                    }}
+                    className="min-h-[40px] rounded-lg bg-sky px-2 text-[11px] font-extrabold text-surface"
+                  >
+                    Add to Stock
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : null
+        }
+        summary={
+          <div className="rounded-xl border border-surface/25 bg-ink/80 px-3 py-2 backdrop-blur-sm">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wide text-surface/65">
+              <span>
+                {paidLines.length} line{paidLines.length === 1 ? '' : 's'} · {receiptUnitCount} pcs
+              </span>
+              <span className="tabular-nums">#R{String(nextReceiptNumber).padStart(2, '0')}</span>
+            </div>
+            <div className="mt-0.5 flex items-end justify-between gap-2">
+              <p className="text-[22px] font-extrabold leading-none text-surface tabular-nums">
+                {formatUgx(totalBillUgx)}
+              </p>
+              <span className="text-[10px] font-semibold text-surface/65">
+                Running receipt
+              </span>
+            </div>
+          </div>
+        }
+      />
 
       <CheckoutSheet
         open={checkoutOpen}

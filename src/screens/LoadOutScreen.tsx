@@ -34,6 +34,7 @@ interface LoadOutScreenProps {
   onUnlockDay: () => Promise<void>;
   onAddRestocks: (lines: RestockLineInput[], note?: string) => Promise<void>;
   onOpenCatalogForSku: (productId: string) => void;
+  onShowToast?: (msg: string, tone?: 'default' | 'ok' | 'warn') => void;
 }
 
 export function LoadOutScreen({
@@ -45,6 +46,7 @@ export function LoadOutScreen({
   onUnlockDay,
   onAddRestocks,
   onOpenCatalogForSku,
+  onShowToast,
 }: LoadOutScreenProps) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryFilter>('All');
@@ -472,6 +474,7 @@ export function LoadOutScreen({
         initialProductId={restockFocusId}
         onClose={() => setRestockOpen(false)}
         onSubmit={onAddRestocks}
+        onShowToast={onShowToast}
       />
     </div>
   );

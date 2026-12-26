@@ -18,6 +18,7 @@ import {
   recordFieldExpense,
   recordPaymentCollection,
   recordSaleTransaction,
+  recordScannedRestock,
   reorderShopRecord,
   resolveSyncQueueItem,
   restoreDefaultCatalogOnly,
@@ -39,6 +40,8 @@ import {
   type FinalizeSectionOffloadInput,
   type RecordSaleInput,
   type RestockLineInput,
+  type ScannedRestockInput,
+  type ScannedRestockResult,
 } from '../db/stockPulseDb';
 import { computeCashReconciliation, computeStockAudit } from '../domain/audit';
 import { computeShopAging, type ShopCreditSummary } from '../domain/credit';
@@ -377,6 +380,29 @@ export function useStockPulse() {
       showToast(`${product.name} saved.`, 'ok');
     },
     [settings, summary, showToast]
+  );
+
+  /**
+   * Scan-to-Receive: writes stock, selling price changes, supplier cost, weighted average unit
+   * cost and the audit movement atomically, then refreshes products + ledger in memory.
+   */
+  const quickRestock = useCallback(
+    async (
+      input: Omit<ScannedRestockInput, 'dayId' | 'actorName'> & { actorName?: string }
+    ): Promise<ScannedRestockResult> => {
+      if (!settings) throw new Error('Route day not initialized.');
+      const res = await recordScannedRestock({
+        ...input,
+        actorName: input.actorName?.trim() || settings.salesmanName?.trim() || 'Operator',
+        dayId: settings.activeDayId,
+      });
+      setProducts(res.products);
+      setMovements(res.movements);
+      setLastSavedAt(new Date().toISOString());
+      showToast(`+${res.addedUnits} ${res.product.name}`, 'ok');
+      return res;
+    },
+    [settings, showToast]
   );
 
   const removeCustomProduct = useCallback(
@@ -853,6 +879,7 @@ export function useStockPulse() {
     addRestocks,
     reverseMovement,
     saveProduct,
+    quickRestock,
     removeCustomProduct,
     savePromotion,
     togglePromotion,

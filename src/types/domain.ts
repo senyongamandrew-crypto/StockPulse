@@ -18,6 +18,16 @@ export interface TierPrice {
   outPrice: number;
 }
 
+/** Alternate pack-level barcode (e.g. a carton EAN beside the single-bottle EAN). */
+export interface ProductPackBarcode {
+  /** Normalized barcode payload (trimmed string, leading zeros preserved — never parsed as a number) */
+  barcode: string;
+  /** Human label shown on scan confirmation, e.g. "Carton (24 pcs)" */
+  label?: string;
+  /** Number of base loose units contained in one scan of this pack (e.g. 24 for a carton) */
+  units: number;
+}
+
 export interface Product {
   /** Stable identifier (e.g., "sku-01" for preloaded SKUs, "sku-custom-..." for added SKUs) */
   id: string;
@@ -35,6 +45,19 @@ export interface Product {
   isUnitsPerCaseCustom: boolean;
   /** True for the 77 built-in Harris International catalog SKUs */
   isBuiltIn: boolean;
+  /**
+   * Primary barcode payload shared by Till/Sell scanning and Stock Control receiving.
+   * Always stored as a trimmed string so leading zeros (EAN-8/EAN-13) are preserved.
+   */
+  barcode?: string;
+  /** Optional alternate pack barcodes (carton barcode beside the single-bottle barcode) */
+  packBarcodes?: ProductPackBarcode[];
+  /** Weighted average purchase cost per base unit in UGX (recalculated on every scan-to-receive) */
+  weightedUnitCostUgx?: number;
+  /** Latest supplier purchase cost per full case in UGX */
+  lastCostPerCaseUgx?: number;
+  /** Pack size (base units) used on the previous scan-to-receive, pre-filled on the next scan */
+  lastReceivedPackUnits?: number;
   /** Phase 6: Main Depot sellable inventory in base units (incremented by Good offload returns) */
   depotSellableUnits?: number;
   createdAt: string;
@@ -88,6 +111,16 @@ export interface StockMovement {
   enteredOut?: number;
   /** Optional depot receipt / reference / explanation */
   note?: string;
+  /** Physical stock on hand (base units) immediately before this receipt (scan-to-receive audit) */
+  stockBeforeUnits?: number;
+  /** Physical stock on hand (base units) immediately after this receipt (scan-to-receive audit) */
+  stockAfterUnits?: number;
+  /** Operator who performed the entry */
+  actorName?: string;
+  /** Purchase cost applied to this receipt in UGX per base unit */
+  unitCostUgx?: number;
+  /** Barcode payload that triggered a scan-to-receive entry */
+  scannedBarcode?: string;
   /** Optional link to a shop sale receipt */
   saleId?: string;
   /** When type is VOID_REVERSAL, points to the reversed movement id */
@@ -251,6 +284,8 @@ export interface DayAuditRecord {
   updatedAt: string;
 }
 
+export type OperatorRole = 'owner' | 'manager' | 'salesman';
+
 export interface AppSettings {
   id: 'primary';
   salesmanName: string;
@@ -259,6 +294,8 @@ export interface AppSettings {
   activeDayId: string;
   catalogVersion: number;
   promosSeeded?: boolean;
+  /** Operator role used to gate stock-control actions (Owner / Manager can add stock from Till) */
+  operatorRole?: OperatorRole;
   /** Phase 4 Enterprise Uganda distribution settings */
   companyTin?: string;
   vatEnabled?: boolean;
