@@ -32,6 +32,7 @@ export interface QuickRestockRequest {
   cesPrice: number;
   outPrice: number;
   scannedBarcode?: string;
+  note?: string;
 }
 
 interface CatalogScreenProps {
@@ -241,10 +242,18 @@ export function CatalogScreen({
 
   const handleQuickSave = async (input: QuickRestockSubmit, mode: 'next' | 'done') => {
     if (!quickProduct) return;
+    const unitsPerCase = Math.max(1, quickProduct.unitsPerCase);
     await onQuickRestock({
       productId: quickProduct.id,
-      ...input,
+      packs: Math.floor(input.units / unitsPerCase),
+      packUnits: unitsPerCase,
+      packLabel: `Carton (${unitsPerCase} pcs)`,
+      addedUnits: input.units,
+      costPerCaseUgx: input.costPerCaseUgx,
+      cesPrice: input.cesPrice,
+      outPrice: input.outPrice,
       scannedBarcode: quickBarcode ?? quickProduct.barcode,
+      note: input.note,
     });
     setQuickProduct(null);
     setQuickPack(null);
@@ -269,16 +278,18 @@ export function CatalogScreen({
     );
     // New SKU with a first delivery: record the stock atomically right after creation.
     if (options?.initialStock && options.initialStock.units > 0) {
+      const unitsPerCase = Math.max(1, product.unitsPerCase);
       await onQuickRestock({
         productId: product.id,
-        packs: options.initialStock.units,
-        packUnits: 1,
-        packLabel: 'Opening stock',
+        packs: Math.floor(options.initialStock.units / unitsPerCase),
+        packUnits: unitsPerCase,
+        packLabel: `Carton (${unitsPerCase} pcs)`,
         addedUnits: options.initialStock.units,
         costPerCaseUgx: options.initialStock.costPerCaseUgx,
         cesPrice: product.cesPrice,
         outPrice: product.outPrice,
         scannedBarcode: product.barcode,
+        note: `Opening stock · ${options.initialStock.units} pcs`,
       });
     }
     const cameFromReceiving =

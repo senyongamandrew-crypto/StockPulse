@@ -3,24 +3,20 @@ import { useEffect, useMemo, useState } from 'react';
 import { BottomSheet } from './BottomSheet';
 import { NumericInput } from './NumericInput';
 import { formatSkuCode, formatUgx } from '../domain/format';
-import { formatCasesAndOut, isCaseOnly, safeMultiplier } from '../domain/units';
+import { formatCasesAndOut, fromBaseUnits, isCaseOnly, safeMultiplier } from '../domain/units';
 import type { Product, ProductPackBarcode } from '../types/domain';
 
 export interface QuickRestockSubmit {
-  /** Packs received (e.g. 2 cartons) */
-  packs: number;
-  /** Base units in the selected pack */
-  packUnits: number;
-  /** Label of the selected pack */
-  packLabel: string;
-  /** Base loose units added to stock */
-  addedUnits: number;
-  /** Supplier cost for one full case in UGX (null keeps previous cost) */
+  /** Base loose units received (pieces) */
+  units: number;
+  /** Supplier cost for one full case in UGX (null keeps the previous cost) */
   costPerCaseUgx: number | null;
   /** Selling price per full case in UGX */
   cesPrice: number;
   /** Selling price per loose piece in UGX (0 = case only) */
   outPrice: number;
+  /** Human-readable receipt note for the ledger movement */
+  note: string;
 }
 
 interface QuickRestockSheetProps {
@@ -36,14 +32,14 @@ interface QuickRestockSheetProps {
   onSave: (input: QuickRestockSubmit, mode: 'next' | 'done') => Promise<void>;
 }
 
-interface PackOption {
+interface PackQuickAdd {
   label: string;
   units: number;
 }
 
-function packsForProduct(product: Product, scannedPack?: ProductPackBarcode | null): PackOption[] {
+function packQuickAdds(product: Product, scannedPack?: ProductPackBarcode | null): PackQuickAdd[] {
   const unitsPerCase = safeMultiplier(product.unitsPerCase);
-  const options: PackOption[] = [
+  const options: PackQuickAdd[] = [
     {
       label: unitsPerCase === 1 ? 'Case (1 pc)' : `Carton (${unitsPerCase} pcs)`,
       units: unitsPerCase,
@@ -68,8 +64,11 @@ function packsForProduct(product: Product, scannedPack?: ProductPackBarcode | nu
 
 /**
  * Quick Restock Sheet — opened the moment a known barcode is scanned in Stock Control.
- * Quantity + cost + selling prices are editable with a live margin preview; both save
- * buttons write through the atomic scan-to-receive ledger path.
+ *
+ * Quantity is entered in base pieces (so 12 then 6 totals 18), with one-tap pack chips
+ * (carton / single piece / pack barcode) to add a whole pack in a single tap. Cost and
+ * selling prices stay editable with a live margin preview; both save buttons write through
+ * the atomic scan-to-receive ledger path.
  */
 export function QuickRestockSheet({
   open,
@@ -80,8 +79,7 @@ export function QuickRestockSheet({
   onClose,
   onSave,
 }: QuickRestockSheetProps) {
-  const [packs, setPacks] = useState('1');
-  const [packUnits, setPackUnits] = useState(1);
+  const [qtyInput, setQtyInput] = useState('0');
   const [costInput, setCostInput] = useState('');
   const [cesPriceInput, setCesPriceInput] = useState('');
   const [outPriceInput, setOutPriceInput] = useState('');
@@ -92,64 +90,56 @@ export function QuickRestockSheet({
 
   useEffect(() => {
     if (!open || !product) return;
-    const options = packsForProduct(product, scannedPack);
-    const defaultUnits = Math.max(
+    const lastPack = Math.max(
       1,
       Math.floor(scannedPack?.units ?? product.lastReceivedPackUnits ?? unitsPerCase)
     );
-    const matched = options.some((o) => o.units === defaultUnits) ? defaultUnits : options[0].units;
-    setPackUnits(matched);
-    setPacks('1');
+    setQtyInput(String(lastPack));
     const lastCostPerCase =
       product.lastCostPerCaseUgx ??
       (product.weightedUnitCostUgx
         ? Math.round(product.weightedUnitCostUgx * unitsPerCase)
         : product.cesPrice);
-    const defaultCost = lastCostPerCase
-      ? Math.max(0, Math.round((lastCostPerCase / unitsPerCase) * matched))
-      : 0;
-    setCostInput(defaultCost ? String(defaultCost) : '');
+    setCostInput(lastCostPerCase ? String(Math.max(0, Math.round(lastCostPerCase))) : '');
     setCesPriceInput(String(product.cesPrice));
     setOutPriceInput(product.outPrice > 0 ? String(product.outPrice) : '');
     setError(null);
     setSavingMode(null);
   }, [open, product, scannedPack, unitsPerCase]);
 
-  const packOptions = useMemo(
-    () => (product ? packsForProduct(product, scannedPack) : []),
+  const quickAdds = useMemo(
+    () => (product ? packQuickAdds(product, scannedPack) : []),
     [product, scannedPack]
   );
 
   if (!product) return null;
 
   const caseOnly = isCaseOnly(product);
-  const packCount = Math.max(0, Math.floor(Number(packs) || 0));
-  const addedUnits = packCount * packUnits;
-  const newStock = stockOnHand + addedUnits;
+  const units = Math.max(0, Math.floor(Number(qtyInput) || 0));
+  const newStock = stockOnHand + units;
+  const parsed = fromBaseUnits(units, unitsPerCase);
 
-  const costValue = Math.max(0, Number(costInput) || 0);
-  const costPerCase = costValue > 0 ? (costValue / packUnits) * unitsPerCase : null;
-  const unitCost = costValue > 0 ? costValue / packUnits : 0;
+  const costPerCaseValue = Math.max(0, Math.round(Number(costInput) || 0));
+  const costPerCase = costPerCaseValue > 0 ? costPerCaseValue : null;
+  const unitCost = costPerCaseValue > 0 ? costPerCaseValue / unitsPerCase : 0;
 
   const cesPrice = Math.max(0, Math.round(Number(cesPriceInput) || 0));
   const outPrice = caseOnly ? 0 : Math.max(0, Math.round(Number(outPriceInput) || 0));
 
   const cesMarginPct =
-    costPerCase && cesPrice > 0 && costPerCase > 0
-      ? ((cesPrice - costPerCase) / cesPrice) * 100
-      : null;
+    costPerCase && cesPrice > 0 ? ((cesPrice - costPerCase) / cesPrice) * 100 : null;
   const outMarginPct =
-    costValue > 0 && outPrice > 0 && unitCost > 0
-      ? ((outPrice - unitCost) / outPrice) * 100
-      : null;
+    unitCost > 0 && outPrice > 0 ? ((outPrice - unitCost) / outPrice) * 100 : null;
 
-  const packLabel =
-    packOptions.find((o) => o.units === packUnits)?.label ?? `Pack (${packUnits} pcs)`;
+  const addPack = (packUnits: number) => {
+    setQtyInput(String(Math.max(0, units + packUnits)));
+    setError(null);
+  };
 
   const handleSave = async (mode: 'next' | 'done') => {
     if (savingMode) return;
-    if (!Number.isFinite(packCount) || packCount < 1) {
-      setError('Enter how many packs were received (at least 1).');
+    if (units < 1) {
+      setError('Enter how many pieces were received (at least 1).');
       return;
     }
     if (cesPrice <= 0) {
@@ -165,13 +155,11 @@ export function QuickRestockSheet({
     try {
       await onSave(
         {
-          packs: packCount,
-          packUnits,
-          packLabel,
-          addedUnits,
+          units,
           costPerCaseUgx: costPerCase,
           cesPrice,
           outPrice,
+          note: `Scan-to-receive · ${units} pcs (${parsed.cases} Ces, ${parsed.outs} Out)`,
         },
         mode
       );
@@ -258,86 +246,65 @@ export function QuickRestockSheet({
           </div>
         </div>
 
-        {/* Pack size */}
-        <div>
-          <p className="mb-1 text-[11px] font-bold uppercase tracking-wide text-ink-muted">
-            Pack size received
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            {packOptions.map((option) => {
-              const selected = option.units === packUnits;
-              return (
-                <button
-                  key={`${option.label}-${option.units}`}
-                  type="button"
-                  onClick={() => {
-                    setPackUnits(option.units);
-                    if (costValue > 0) {
-                      const nextDefault = Math.round(unitCost * option.units);
-                      setCostInput(nextDefault ? String(nextDefault) : '');
-                    }
-                  }}
-                  aria-pressed={selected}
-                  className={`min-h-[44px] rounded-xl border px-2.5 text-[12px] font-bold ${
-                    selected
-                      ? 'border-sky bg-sky text-surface'
-                      : 'border-line-strong bg-surface text-ink-secondary'
-                  }`}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Quantity received */}
+        {/* Quantity received in pieces + pack quick-add */}
         <div className="rounded-xl border border-line bg-surface p-3">
           <div className="flex items-end justify-between gap-2">
             <label
               htmlFor="quick-restock-qty"
               className="text-[11px] font-bold uppercase tracking-wide text-ink-muted"
             >
-              Quantity received
+              Quantity received (pcs)
             </label>
             <span className="text-[11px] font-bold text-sky tabular-nums">
-              = {addedUnits} pcs
+              = {parsed.cases} Ces, {parsed.outs} Out
             </span>
           </div>
-          <div className="mt-1.5 flex items-center gap-2">
-            <div className="grid flex-1 grid-cols-[44px_1fr_44px] overflow-hidden rounded-xl border border-line-strong bg-surface">
-              <button
-                type="button"
-                onClick={() => setPacks(String(Math.max(1, packCount - 1)))}
-                aria-label="Decrease packs received"
-                className="min-h-[52px] border-r border-line bg-surface-subtle text-[18px] font-bold text-ink active:bg-line"
-              >
-                −
-              </button>
-              <NumericInput
-                id="quick-restock-qty"
-                value={packCount}
-                onChange={(next) => setPacks(String(next))}
-                min={1}
-                max={9999}
-                autoFocus
-                ariaLabel={`Quantity received in ${packLabel}`}
-                inputClassName="min-h-[52px] w-full border-0 bg-surface p-0 text-[20px] font-extrabold text-ink focus:bg-sky-soft/50 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setPacks(String(packCount + 1))}
-                aria-label="Increase packs received"
-                className="min-h-[52px] border-l border-line bg-surface-subtle text-[18px] font-bold text-ink active:bg-line"
-              >
-                +
-              </button>
-            </div>
-            <span className="shrink-0 text-[11px] font-bold text-ink-secondary">
-              × {packLabel}
-            </span>
+          <div className="mt-1.5 grid grid-cols-[44px_1fr_44px] overflow-hidden rounded-xl border border-line-strong bg-surface">
+            <button
+              type="button"
+              onClick={() => setQtyInput(String(Math.max(0, units - 1)))}
+              aria-label="Decrease pieces received"
+              className="min-h-[52px] border-r border-line bg-surface-subtle text-[18px] font-bold text-ink active:bg-line"
+            >
+              −
+            </button>
+            <NumericInput
+              id="quick-restock-qty"
+              value={units}
+              onChange={(next) => setQtyInput(String(next))}
+              min={0}
+              max={999999}
+              autoFocus
+              ariaLabel="Quantity received in pieces"
+              inputClassName="min-h-[52px] w-full border-0 bg-surface p-0 text-[20px] font-extrabold text-ink focus:bg-sky-soft/50 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setQtyInput(String(units + 1))}
+              aria-label="Increase pieces received"
+              className="min-h-[52px] border-l border-line bg-surface-subtle text-[18px] font-bold text-ink active:bg-line"
+            >
+              +
+            </button>
           </div>
-          <p className="mt-1.5 text-[11px] font-semibold text-ink-secondary tabular-nums">
+
+          <p className="mb-1 mt-2 text-[10px] font-bold uppercase tracking-wide text-ink-muted">
+            Quick add pack size
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {quickAdds.map((option) => (
+              <button
+                key={`${option.label}-${option.units}`}
+                type="button"
+                onClick={() => addPack(option.units)}
+                className="min-h-[36px] rounded-lg border border-sky-border bg-sky-soft px-2.5 text-[11px] font-bold text-sky active:bg-sky active:text-surface"
+              >
+                + {option.label}
+              </button>
+            ))}
+          </div>
+
+          <p className="mt-2 text-[11px] font-semibold text-ink-secondary tabular-nums">
             Stock after save: {formatCasesAndOut(stockOnHand, unitsPerCase)} →{' '}
             <strong className="text-ink">{formatCasesAndOut(newStock, unitsPerCase)}</strong>
           </p>
@@ -350,7 +317,7 @@ export function QuickRestockSheet({
               htmlFor="quick-restock-cost"
               className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-ink-muted"
             >
-              Cost price · {packUnits === unitsPerCase ? 'per case' : 'per piece'} (UGX)
+              Cost price · per case (UGX)
             </label>
             <input
               id="quick-restock-cost"
@@ -363,8 +330,8 @@ export function QuickRestockSheet({
               className="min-h-[44px] w-full rounded-lg border border-line-strong bg-surface px-3 text-[15px] font-bold text-ink tabular-nums focus:border-accent focus:outline-none"
             />
             <p className="mt-1 text-[10px] font-semibold text-ink-muted tabular-nums">
-              {costValue > 0
-                ? `Unit cost ${formatUgx(unitCost)} · weighted after save recalculated`
+              {costPerCase
+                ? `Unit cost ${formatUgx(unitCost)} · weighted average recalculated on save`
                 : 'Leave blank to keep the previous cost'}
             </p>
           </div>
@@ -425,7 +392,7 @@ export function QuickRestockSheet({
         <div className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-ink-muted">
             <PackagePlus className="h-3.5 w-3.5" />
-            Add {addedUnits} pcs to {product.name}
+            Add {units} pcs to {product.name}
           </span>
           <span className="inline-flex items-center gap-1 text-[12px] font-extrabold text-sky tabular-nums">
             {formatCasesAndOut(newStock, unitsPerCase)}
